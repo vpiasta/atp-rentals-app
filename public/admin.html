@@ -4216,10 +4216,17 @@ async function loadWaQueue() {
             // e-mail, replaces the shared template.
             const msg = r.message || (template || '').replace(/\{name\}/g, r.name).replace(/\{url\}/g, listingUrl);
             const waUrl = `https://wa.me/${r.whatsapp}?text=${encodeURIComponent(msg)}`;
-            return `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 4px;border-bottom:1px solid #1a3a2a;">
-                <span style="font-size:0.85rem;">${r.name}</span>
-                <span style="display:flex;gap:6px;">
-                    <a href="${waUrl}" target="_blank" onclick="markWaQueueSent(${r.id})" style="background:#25D366;color:white;text-decoration:none;padding:5px 10px;border-radius:5px;font-size:0.8rem;">💬 Abrir WhatsApp</a>
+            // 2026-12-04: opening WhatsApp no longer removes the row — only after
+            // WhatsApp is open do you know whether the number has WhatsApp. The
+            // row then waits for "✅ Enviado" or "❌ No es WhatsApp".
+            const opened = _waOpenedRows.has(r.id);
+            return `<div id="waq-row-${r.id}" style="display:flex;justify-content:space-between;align-items:center;padding:8px 4px;border-bottom:1px solid #1a3a2a;${opened ? 'background:#16301f;' : ''}">
+                <span style="font-size:0.85rem;">${r.name}${opened ? ' <span style="color:#FFD700;font-size:0.75rem;">— ¿se envió?</span>' : ''}</span>
+                <span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+                    ${opened
+                        ? `<button onclick="confirmWaQueueSent(${r.id})" class="action-btn" style="background:#25D366;color:white;">✅ Enviado</button>
+                           <a href="${waUrl}" target="_blank" style="color:#25D366;font-size:0.78rem;align-self:center;">abrir de nuevo</a>`
+                        : `<a href="${waUrl}" target="_blank" onclick="return openWaQueueRow(${r.id})" style="background:#25D366;color:white;text-decoration:none;padding:5px 10px;border-radius:5px;font-size:0.8rem;">💬 Abrir WhatsApp</a>`}
                     <button onclick="markWaQueueInvalid(${r.id},${r.listing_id})" class="action-btn edit" style="color:#ff7070;">❌ No es WhatsApp</button>
                 </span>
             </div>`;
@@ -4228,16 +4235,29 @@ async function loadWaQueue() {
     } catch(e) {}
 }
 
-function markWaQueueSent(rowId) {
-    if (!checkWaSendSafety()) return;
+// Rows whose WhatsApp chat was opened but not yet confirmed (kept while the page is open)
+const _waOpenedRows = new Set();
+
+// Step 1: open WhatsApp. The row stays, now with "✅ Enviado" / "❌ No es WhatsApp".
+function openWaQueueRow(rowId) {
+    if (!checkWaSendSafety()) return false;   // cancels opening the link
     recordWaSend();
+    _waOpenedRows.add(rowId);
+    setTimeout(loadWaQueue, 300);
+    return true;
+}
+
+// Step 2: the message really went out → mark as sent (row leaves the queue)
+function confirmWaQueueSent(rowId) {
+    _waOpenedRows.delete(rowId);
     adminFetch(`/api/admin/wa-queue/${rowId}/mark-sent`, { method: 'POST' })
-        .then(() => setTimeout(loadWaQueue, 700))
-        .catch(() => {});
+        .then(() => setTimeout(loadWaQueue, 300))
+        .catch(e => alert('Error: ' + e.message));
 }
 
 async function markWaQueueInvalid(rowId, listingId) {
     if (!confirm('¿Marcar este número como confirmado SIN WhatsApp?')) return;
+    _waOpenedRows.delete(rowId);
     try {
         await adminFetch('/api/admin/mark-whatsapp-invalid', { method: 'POST', body: JSON.stringify({ id: listingId }) });
         await adminFetch(`/api/admin/wa-queue/${rowId}/skip`, { method: 'POST' });
