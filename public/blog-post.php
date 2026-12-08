@@ -138,7 +138,10 @@ $aboutUrl  = 'https://trustedpanamastays.com/tpsipedia.php?page=about' . ($is_en
         .post-header .cat { display: inline-block; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #00a859; margin-bottom: 0.4rem; }
         .post-header h1 { font-size: 1.6rem; color: #111; margin-bottom: 0.4rem; }
         .post-header .meta { font-size: 0.82rem; color: #888; }
-        .post-image { width: 100%; max-height: 360px; object-fit: cover; border-radius: 10px; margin-bottom: 1rem; }
+        /* 2026-12-08: show the featured image whole, at its own size (never enlarged),
+           centred; only scaled down when the screen is narrower than the image. */
+        .post-image { display: block; width: auto; max-width: 100%; height: auto; margin: 0 auto 1rem; border-radius: 10px; }
+        .post-body img { display: block; width: auto; max-width: 100%; height: auto; margin: 1rem auto; }
         .post-body { background: white; padding: 1.4rem; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.08); margin-bottom: 1rem; font-size: 1rem; }
         .post-body h2 { color: #005ca9; margin: 1.4rem 0 0.6rem; font-size: 1.25rem; }
         .post-body h3 { color: #005ca9; margin: 1.1rem 0 0.5rem; font-size: 1.05rem; }
