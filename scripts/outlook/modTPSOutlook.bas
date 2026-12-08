@@ -42,26 +42,15 @@ Public Sub TPS_EnviarDesdePortapapeles()
                   "Cancelar = no hacer nada", vbYesNoCancel + vbQuestion, "TPS")
     If resp = vbCancel Then Exit Sub
 
-    Dim para As String, asunto As String, html As String, ok As Long, errores As String
+    Dim para As String, asunto As String, html As String, ok As Long, errores As String, fallo As String
     For i = 1 To n
         If ExtraerCorreo(bloques(i), para, asunto, html) Then
-            On Error Resume Next
-            Dim m As Outlook.MailItem
-            Set m = Application.CreateItem(olMailItem)
-            If Not cuenta Is Nothing Then Set m.SendUsingAccount = cuenta
-            m.To = para
-            m.Subject = asunto
-            m.BodyFormat = olFormatHTML
-            m.HTMLBody = html
-            If resp = vbYes Then m.Send Else m.Save
-            If Err.Number = 0 Then
+            fallo = CrearCorreo(para, asunto, html, cuenta, (resp = vbYes))
+            If fallo = "" Then
                 ok = ok + 1
             Else
-                errores = errores & para & ": " & Err.Description & vbCrLf
-                Err.Clear
+                errores = errores & para & ": " & fallo & vbCrLf
             End If
-            On Error GoTo 0
-            Set m = Nothing
         Else
             errores = errores & "Bloque " & i & ": formato no reconocido" & vbCrLf
         End If
@@ -71,6 +60,38 @@ Public Sub TPS_EnviarDesdePortapapeles()
            IIf(Len(errores) > 0, vbCrLf & vbCrLf & "Errores:" & vbCrLf & errores, ""), _
            IIf(Len(errores) > 0, vbExclamation, vbInformation), "TPS"
 End Sub
+
+' Creates one e-mail and sends or saves it. Returns "" on success, otherwise
+' the step that failed plus the error, e.g. "[SendUsingAccount] 91 ...".
+Private Function CrearCorreo(ByVal para As String, ByVal asunto As String, ByVal html As String, _
+                             ByVal cuenta As Outlook.Account, ByVal enviar As Boolean) As String
+    Dim paso As String, m As Outlook.MailItem
+    On Error GoTo Fallo
+
+    paso = "CreateItem"
+    Set m = Outlook.Application.CreateItem(olMailItem)
+    If m Is Nothing Then
+        CrearCorreo = "[CreateItem] Outlook no creo el correo"
+        Exit Function
+    End If
+    If Not cuenta Is Nothing Then
+        paso = "SendUsingAccount"
+        Set m.SendUsingAccount = cuenta
+    End If
+    paso = "To":         m.To = para
+    paso = "Subject":    m.Subject = asunto
+    paso = "BodyFormat": m.BodyFormat = olFormatHTML
+    paso = "HTMLBody":   m.HTMLBody = html
+    If enviar Then
+        paso = "Send": m.Send
+    Else
+        paso = "Save": m.Save
+    End If
+    CrearCorreo = ""
+    Exit Function
+Fallo:
+    CrearCorreo = "[" & paso & "] " & Err.Number & " " & Err.Description
+End Function
 
 ' Splits one block into recipient, subject and HTML.
 Private Function ExtraerCorreo(ByVal b As String, ByRef para As String, ByRef asunto As String, ByRef html As String) As Boolean
