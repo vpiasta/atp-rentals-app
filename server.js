@@ -361,6 +361,44 @@ async function computeAtpDiff(parsedRentals) {
         if (p.length >= 7 && droppedByPhone.has(p)) n.possibleMatchId = droppedByPhone.get(p);
     });
 
+    // 2026-12-09: a "dropped" entry can simply be a duplicate in OUR table —
+    // two rows with the same name and province (only one of them gets matched
+    // to the report, the other looks dropped), or the same phone AND email as
+    // a listing that IS still in the report (duplicate, rename or second
+    // location). Purely a hint for admin review — never auto-applied.
+    const normEmail = s => (s||'').trim().toLowerCase();
+    const seenListings = (existing || []).filter(l => seenIds.has(l.id));
+    const seenByKey = new Map();
+    const seenByContact = new Map();
+    seenListings.forEach(l => {
+        seenByKey.set(`${normalize(l.name)}|${normalize(l.province)}`, l);
+        const p = normalizePhone(l.phone), e = normEmail(l.email);
+        if (p.length >= 7 && e) seenByContact.set(`${p}|${e}`, l);
+    });
+    const markDuplicate = d => {
+        const same = seenByKey.get(`${normalize(d.name)}|${normalize(d.province)}`);
+        if (same) { d.duplicateOf = { id: same.id, name: same.name, province: same.province, reason: 'same_name' }; return; }
+        const p = normalizePhone(d.phone), e = normEmail(d.email);
+        const contact = (p.length >= 7 && e) ? seenByContact.get(`${p}|${e}`) : null;
+        if (contact) d.duplicateOf = { id: contact.id, name: contact.name, province: contact.province, reason: 'same_contact' };
+    };
+    toDeactivateNonMembers.forEach(markDuplicate);
+    toFlagMembers.forEach(markDuplicate);
+
+    // A "new" entry with the same phone AND email as a listing we already have
+    // (other than the dropped ones, which possibleMatchId covers) may be a
+    // duplicate about to be created — show it so the admin can check.
+    const allByContact = new Map();
+    (existing || []).forEach(l => {
+        const p = normalizePhone(l.phone), e = normEmail(l.email);
+        if (p.length >= 7 && e && !allByContact.has(`${p}|${e}`)) allByContact.set(`${p}|${e}`, l);
+    });
+    toInsert.forEach(n => {
+        const p = normalizePhone(n.phone), e = normEmail(n.email);
+        const ex = (p.length >= 7 && e) ? allByContact.get(`${p}|${e}`) : null;
+        if (ex && ex.id !== n.possibleMatchId) n.existingContactMatch = { id: ex.id, name: ex.name, province: ex.province, active: !!ex.atp_active };
+    });
+
     return { toInsert, toReactivate, toDeactivateNonMembers, toFlagMembers, totalParsed: parsedRentals.length };
 }
 
@@ -1290,6 +1328,8 @@ app.get('/api/stats', (req, res) => {
 app.get('/api/provinces', async (req, res) => {
     // Start with ATP in-memory counts
     const provinceCounts = CURRENT_RENTALS.reduce((acc, rental) => {
+        // Not in the ATP report: skip, except members under review. MiCI listings are counted below.
+        if (rental.atp_active === false && (rental.registry_source === 'mici' || !rental.is_member)) return acc;
         if (rental.province) acc[rental.province] = (acc[rental.province] || 0) + 1;
         return acc;
     }, {});
@@ -1375,7 +1415,9 @@ app.get('/api/rentals', async (req, res) => {
         console.error('Error enriching rentals with member data:', err.message);
     }
 
-    let filtered = [...enriched];
+    // 2026-12-09: listings no longer in the ATP report are not shown publicly
+    // (members stay visible while the admin reviews them — see mergeListingsWithDB).
+    let filtered = enriched.filter(r => r.registry_source === 'mici' || r.atp_active !== false || r.is_member);
 
     // Apply filters to ATP listings
     if (search) {
@@ -6238,6 +6280,49 @@ app.post('/api/admin/atp-diff/confirm-match', requireAdmin, async (req, res) => 
         droppedInList.matched = true;
         await logEvent('atp_diff_manual_match', { listing_id: droppedId, old_name: droppedInList.name, new_name: newEntry.name });
 
+        res.json({ success: true });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ── Delete a dropped entry that is an exact duplicate of a listing still in the report ──
+// Only for non-members with no member data, no payments and no applications.
+// Links in other tables (events, subscribers, WhatsApp queue) are moved to the
+// listing that is kept, so nothing is lost.
+async function deleteDuplicateListing(dupId, keepId) {
+    const { data: dup, error: e1 } = await supabaseAdmin.from('listings')
+        .select('id, name, province, is_member, slug, photos, description_es, description_en, membership_paid_until')
+        .eq('id', dupId).single();
+    if (e1 || !dup) throw new Error('Listing not found');
+    const { data: keep, error: e2 } = await supabaseAdmin.from('listings').select('id, name, province').eq('id', keepId).single();
+    if (e2 || !keep) throw new Error('Listing to keep not found');
+    if (dup.is_member || dup.slug || dup.membership_paid_until || (dup.photos && dup.photos.length) || dup.description_es || dup.description_en)
+        throw new Error('Este listado tiene datos de miembro — no se elimina automáticamente.');
+    for (const t of ['payments', 'membership_applications']) {
+        const { count } = await supabaseAdmin.from(t).select('listing_id', { count: 'exact', head: true }).eq('listing_id', dupId);
+        if (count) throw new Error(`Este listado tiene registros en ${t} — no se elimina automáticamente.`);
+    }
+    for (const t of ['listing_events', 'email_subscribers', 'wa_campaign_queue']) {
+        const { error } = await supabaseAdmin.from(t).update({ listing_id: keepId }).eq('listing_id', dupId);
+        if (error) throw new Error(`${t}: ${error.message}`);
+    }
+    await supabaseAdmin.from('password_reset_tokens').delete().eq('listing_id', dupId);
+    const { error: delErr } = await supabaseAdmin.from('listings').delete().eq('id', dupId);
+    if (delErr) throw new Error(delErr.message);
+    await logEvent('listing_duplicate_deleted', { deleted_id: dupId, kept_id: keepId, name: dup.name, province: dup.province });
+    CURRENT_RENTALS = CURRENT_RENTALS.filter(r => r.id !== dupId);
+}
+
+app.post('/api/admin/atp-diff/delete-duplicate', requireAdmin, async (req, res) => {
+    if (!PENDING_ATP_DIFF) return res.status(400).json({ error: 'No pending diff' });
+    const { droppedId } = req.body || {};
+    const entry = PENDING_ATP_DIFF.diff.toDeactivateNonMembers.find(x => x.id === droppedId && !x.matched);
+    if (!entry || !entry.duplicateOf || entry.duplicateOf.reason !== 'same_name')
+        return res.status(400).json({ error: 'No es un duplicado exacto (mismo nombre y provincia).' });
+    try {
+        await deleteDuplicateListing(droppedId, entry.duplicateOf.id);
+        entry.matched = true;
         res.json({ success: true });
     } catch (err) {
         res.status(500).json({ error: err.message });

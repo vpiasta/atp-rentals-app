@@ -2754,12 +2754,16 @@ function renderAtpDiffPanel() {
 
     const newItemsHtml = (d.toInsert || []).filter(x => !x.matched).map(x => `
         <li onclick="selectAtpNew(${x.tempId})" style="cursor:pointer;padding:3px 4px;border-radius:4px;${x.possibleMatchId!=null?'border-left:3px solid #FFD700;':''}${ATP_SELECTED_NEW===x.tempId?'background:#2a4a6a;':''}">
-            ${x.name}${x.possibleMatchId!=null?' <span style="color:#FFD700;font-size:0.75rem;">⚡</span>':''}
+            ${x.name}${x.possibleMatchId!=null?' <span style="color:#FFD700;font-size:0.75rem;">⚡</span>':''}${x.existingContactMatch?` <span style="color:#ffb347;font-size:0.72rem;" title="Mismo teléfono y correo que #${x.existingContactMatch.id} ${x.existingContactMatch.name}">📋 ¿ya existe? #${x.existingContactMatch.id}</span>`:''}
         </li>`).join('') || '<p style="color:#666;margin:0.4rem 0 0 0.2rem;">— ninguno —</p>';
 
     const droppedItemHtml = (x, bucket) => `
         <li onclick="selectAtpDropped(${x.id}, '${bucket}')" style="cursor:pointer;padding:3px 4px;border-radius:4px;${ATP_SELECTED_DROPPED && ATP_SELECTED_DROPPED.id===x.id?'background:#2a4a6a;':''}">
-            ${x.name} (ID: ${x.id})
+            ${x.name} (ID: ${x.id})${x.duplicateOf
+                ? (x.duplicateOf.reason === 'same_name'
+                    ? ` <span style="color:#ffb347;font-size:0.72rem;">🔁 duplicado de #${x.duplicateOf.id}</span>`
+                    : ` <span style="color:#ffb347;font-size:0.72rem;">📋 mismo tel./correo que #${x.duplicateOf.id}</span>`)
+                : ''}
         </li>`;
 
     const nonMemberItemsHtml = (d.toDeactivateNonMembers || []).filter(x => !x.matched).map(x => droppedItemHtml(x,'nonmember')).join('')
@@ -2813,6 +2817,11 @@ function selectAtpDropped(id, bucket) {
     ATP_SELECTED_NEW = null;
     renderAtpDiffPanel();
     if (!ATP_SELECTED_DROPPED) return;
+
+    // Exact duplicate of a listing still in the report? No need to ask Claude.
+    const dropList = bucket === 'member' ? CURRENT_ATP_DIFF.toFlagMembers : CURRENT_ATP_DIFF.toDeactivateNonMembers;
+    const dropEntry = (dropList || []).find(x => x.id === id);
+    if (dropEntry && dropEntry.duplicateOf && dropEntry.duplicateOf.reason === 'same_name') { renderAtpCompareBox(); return; }
 
     // Already have a phone match? Show it immediately, no need to ask Claude.
     const phoneMatch = (CURRENT_ATP_DIFF.toInsert || []).find(x => !x.matched && x.possibleMatchId === id);
@@ -2879,7 +2888,28 @@ function renderAtpCompareBox() {
         }
     }
 
+    let dupHtml = '';
+    if (droppedEntry && droppedEntry.duplicateOf) {
+        const k = droppedEntry.duplicateOf;
+        const canDelete = k.reason === 'same_name' && ATP_SELECTED_DROPPED.bucket !== 'member';
+        dupHtml = `<div style="background:#2b2210;border:1px solid #8a6d00;border-radius:8px;padding:0.8rem;margin:0 0 0.8rem;">
+            <strong style="color:#ffd27a;">${k.reason === 'same_name' ? '🔁 Duplicado en nuestra base de datos' : '📋 Mismo teléfono y correo que otro listado'}</strong>
+            <p style="font-size:0.85rem;color:#ddd;margin:0.4rem 0 0;">${k.reason === 'same_name'
+                ? `El listado <strong>#${droppedEntry.id}</strong> tiene el mismo nombre y provincia que <strong>#${k.id} ${k.name}</strong>, que sigue en el reporte de la ATP. No desapareció del reporte: está repetido en TPS.`
+                : `<strong>#${k.id} ${k.name}</strong> (${k.province || '—'}) sigue en el reporte con el mismo teléfono y correo. Puede ser un duplicado, un cambio de nombre o una segunda sede — revise antes de decidir.`}</p>
+            ${canDelete ? `<button onclick="deleteAtpDuplicate(${droppedEntry.id}, ${k.id})" style="margin-top:0.6rem;padding:7px 16px;background:#8b1a1a;color:white;border:none;border-radius:6px;font-weight:700;cursor:pointer;">🗑️ Eliminar duplicado #${droppedEntry.id} (se conserva #${k.id})</button>` : ''}
+        </div>`;
+    }
+    if (newEntry && newEntry.existingContactMatch) {
+        const m = newEntry.existingContactMatch;
+        dupHtml += `<div style="background:#2b2210;border:1px solid #8a6d00;border-radius:8px;padding:0.8rem;margin:0 0 0.8rem;">
+            <strong style="color:#ffd27a;">📋 ¿Ya existe?</strong>
+            <p style="font-size:0.85rem;color:#ddd;margin:0.4rem 0 0;">Este hospedaje nuevo tiene el mismo teléfono y correo que <strong>#${m.id} ${m.name}</strong> (${m.province || '—'}${m.active ? '' : ', ya no en el reporte'}). Puede ser un duplicado, un cambio de nombre o una segunda sede.</p>
+        </div>`;
+    }
+
     cbox.innerHTML = `
+        ${dupHtml}
         ${aiHtml}
         <div style="background:#0f1c2b;border:1px solid #2a4a6a;border-radius:8px;padding:1rem;">
             <table style="width:100%;font-size:0.85rem;border-collapse:collapse;">
@@ -2897,6 +2927,28 @@ function renderAtpCompareBox() {
             </div>
             <div id="atp-match-result" style="margin-top:0.6rem;font-size:0.85rem;"></div>
         </div>`;
+}
+
+async function deleteAtpDuplicate(dupId, keepId) {
+    if (!confirm(`¿Eliminar el listado duplicado #${dupId}? Se conserva #${keepId}. Esto no se puede deshacer.`)) return;
+    const resultEl = document.getElementById('atp-match-result');
+    resultEl.textContent = '⏳ Eliminando...';
+    try {
+        const res  = await adminFetch('/api/admin/atp-diff/delete-duplicate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ droppedId: dupId })
+        });
+        const text = await res.text();
+        let data = {};
+        try { data = JSON.parse(text); } catch (_) { throw new Error('Respuesta inesperada del servidor (HTTP ' + res.status + ')'); }
+        if (!res.ok) throw new Error(data.error);
+        ATP_SELECTED_NEW = null;
+        ATP_SELECTED_DROPPED = null;
+        await loadAtpDiff();
+    } catch(err) {
+        resultEl.innerHTML = `<span style="color:#ff7070;">Error: ${err.message}</span>`;
+    }
 }
 
 function clearAtpSelection() {
