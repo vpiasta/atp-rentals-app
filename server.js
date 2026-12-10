@@ -6169,8 +6169,19 @@ app.get('/api/admin/atp-diff', requireAdmin, async (req, res) => {
 });
 
 // ── Apply the pending ATP diff: writes changes + sends flagged-member emails ──
+// Applying a diff takes longer than Hostinger's proxy waits for a response,
+// so the browser used to get an HTML timeout page ("Unexpected token '<'")
+// while the server kept working and finished fine. Now the POST only starts
+// the job and returns at once; the admin panel polls the status endpoint.
+let ATP_APPLY_JOB = { status: 'idle', startedAt: null, finishedAt: null, result: null, error: null };
+
 app.post('/api/admin/apply-atp-diff', requireAdmin, async (req, res) => {
+    if (ATP_APPLY_JOB.status === 'running') return res.json({ started: true, alreadyRunning: true });
     if (!PENDING_ATP_DIFF) return res.status(400).json({ error: 'No pending diff to apply' });
+
+    ATP_APPLY_JOB = { status: 'running', startedAt: new Date().toISOString(), finishedAt: null, result: null, error: null };
+    res.json({ started: true });
+
     try {
         const { newUrl, newHeading, parsedRentals, reportTotal, reportByType } = PENDING_ATP_DIFF;
         const result = await mergeListingsWithDB(parsedRentals);
@@ -6183,10 +6194,16 @@ app.post('/api/admin/apply-atp-diff', requireAdmin, async (req, res) => {
 
         await checkPendingAtpApplications();
         await logEvent('atp_diff_applied', result);
-        res.json({ success: true, ...result });
+        ATP_APPLY_JOB = { ...ATP_APPLY_JOB, status: 'done', finishedAt: new Date().toISOString(), result };
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        console.error('apply-atp-diff failed:', err);
+        ATP_APPLY_JOB = { ...ATP_APPLY_JOB, status: 'error', finishedAt: new Date().toISOString(), error: err.message };
+        try { await logEvent('atp_diff_apply_error', { error: err.message }); } catch (_) {}
     }
+});
+
+app.get('/api/admin/apply-atp-diff/status', requireAdmin, (req, res) => {
+    res.json(ATP_APPLY_JOB);
 });
 
 // ── Manually confirm a "new" entry is actually a rename of a "dropped" entry ──

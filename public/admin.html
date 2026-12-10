@@ -2795,7 +2795,7 @@ function renderAtpDiffPanel() {
             </div>
         </div>
         <div id="atp-compare-box" style="margin-bottom:1rem;"></div>
-        <button onclick="applyAtpDiff()" style="padding:9px 20px;background:#005ca9;color:white;border:none;border-radius:7px;font-weight:700;cursor:pointer;">✅ Aplicar cambios${d.toFlagMembers.length?' y enviar correos de revisión':''}</button>
+        <button id="atp-apply-btn" onclick="applyAtpDiff()" style="padding:9px 20px;background:#005ca9;color:white;border:none;border-radius:7px;font-weight:700;cursor:pointer;">✅ Aplicar cambios${d.toFlagMembers.length?' y enviar correos de revisión':''}</button>
         <span id="atpsync-result" style="margin-left:12px;font-size:0.85rem;"></span>`;
 
     renderAtpCompareBox();
@@ -2927,15 +2927,51 @@ async function confirmAtpMatch() {
 async function applyAtpDiff() {
     if (!confirm('¿Aplicar estos cambios ahora? Esto actualizará la base de datos y enviará los correos de revisión a los miembros marcados.')) return;
     const resultEl = document.getElementById('atpsync-result');
-    resultEl.textContent = '⏳ Aplicando...';
+    const btn = document.getElementById('atp-apply-btn');
+    if (btn) btn.disabled = true;
+    resultEl.textContent = '⏳ Aplicando... (puede tardar unos minutos, no cierre esta página)';
+
+    // Reads a response safely: a proxy timeout returns an HTML page, not JSON.
+    const readJson = async (res) => {
+        const text = await res.text();
+        try { return JSON.parse(text); } catch (_) { return null; }
+    };
+
     try {
-        const res  = await adminFetch('/api/admin/apply-atp-diff', { method: 'POST' });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error);
-        resultEl.innerHTML = `<span style="color:#adf5ad;">✅ Listo: ${data.inserted} agregados, ${data.updated} actualizados, ${data.deactivatedNonMembers} desactivados, ${data.flaggedMembers} marcados.</span>`;
-        setTimeout(() => { loadAtpDiff(); loadMembers(); }, 1500);
+        const startRes  = await adminFetch('/api/admin/apply-atp-diff', { method: 'POST' });
+        const startData = await readJson(startRes);
+        if (!startRes.ok) throw new Error((startData && startData.error) || ('HTTP ' + startRes.status));
+
+        const t0 = Date.now();
+        while (true) {
+            await new Promise(r => setTimeout(r, 4000));
+            let job = null;
+            try {
+                const res = await adminFetch('/api/admin/apply-atp-diff/status');
+                job = res.ok ? await readJson(res) : null;
+            } catch (_) { /* network hiccup — keep polling */ }
+
+            const mins = Math.floor((Date.now() - t0) / 60000);
+            const secs = Math.floor(((Date.now() - t0) % 60000) / 1000);
+            if (!job || job.status === 'running') {
+                resultEl.textContent = `⏳ Aplicando... ${mins}:${String(secs).padStart(2, '0')} (no cierre esta página)`;
+                if (Date.now() - t0 > 15 * 60000) throw new Error('El proceso tarda más de 15 minutos. Recargue la página (F5) más tarde y revise el resultado.');
+                continue;
+            }
+            if (job.status === 'error') throw new Error(job.error || 'Error desconocido');
+            if (job.status === 'done') {
+                const d = job.result || {};
+                resultEl.innerHTML = `<span style="color:#adf5ad;">✅ Listo: ${d.inserted} agregados, ${d.updated} actualizados, ${d.deactivatedNonMembers} desactivados, ${d.flaggedMembers} marcados.</span>`;
+                setTimeout(() => { loadAtpDiff(); loadMembers(); }, 1500);
+                return;
+            }
+            // status 'idle' means the server restarted mid-job
+            throw new Error('El servidor se reinició durante el proceso. Recargue la página (F5) y revise si quedan cambios pendientes.');
+        }
     } catch(err) {
         resultEl.innerHTML = `<span style="color:#ff7070;">Error: ${err.message}</span>`;
+    } finally {
+        if (btn) btn.disabled = false;
     }
 }
 
