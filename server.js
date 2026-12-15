@@ -4672,6 +4672,57 @@ app.get('/api/admin/weekly-digest', async (req, res) => {
     }
 });
 
+// ── Admin "Boletín semanal" panel (2026-12-15): look, never send ─────────────
+// ?week=last (default): the last full Monday–Sunday — what Monday's run sends
+// (or already sent). ?week=current: this week so far, as a preview of the
+// next one. Same rules as the real send, via buildWeeklyDigest().
+function digestCurrentWeek(now = new Date()) {
+    const last = digestWeek(now);
+    const pa = new Date(now.getTime() - 5 * 3600 * 1000);
+    const firstDay = new Date(Date.parse(last.end) - 5 * 3600 * 1000);
+    return { start: last.end, end: now.toISOString(), key: firstDay.toISOString().slice(0, 10),
+             firstDay, lastDay: new Date(Date.UTC(pa.getUTCFullYear(), pa.getUTCMonth(), pa.getUTCDate())) };
+}
+
+async function digestForAdmin(which) {
+    const week = which === 'current' ? digestCurrentWeek() : digestWeek();
+    const { recipients, statsByListing, newsCount } = await buildWeeklyDigest(week);
+    const built = recipients.map(r => ({ ...r, ...digestEmailParts(r, week, statsByListing) }));
+    return { week, built, statsByListing, newsCount };
+}
+
+app.get('/api/admin/weekly-digest/list', requireAdmin, async (req, res) => {
+    try {
+        const which = req.query.week === 'current' ? 'current' : 'last';
+        const { week, built, statsByListing, newsCount } = await digestForAdmin(which);
+        const { data: last } = await supabaseAdmin.from('settings').select('value, updated_at').eq('key', 'weekly_digest_last_week').maybeSingle();
+        res.json({
+            success: true, week: which, key: week.key, range: digestRange(week, 'es'),
+            sent_at: last?.value === week.key ? last.updated_at : null,
+            news_items: newsCount,
+            recipients: built.map(b => ({
+                email: b.email, lang: b.lang, subject: b.subject, news: b.items.length,
+                listings: b.listings.map(l => ({ id: l.id, name: l.name, events: statsByListing[l.id] }))
+            }))
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.get('/api/admin/weekly-digest/email', requireAdmin, async (req, res) => {
+    try {
+        const which = req.query.week === 'current' ? 'current' : 'last';
+        const { built } = await digestForAdmin(which);
+        const r = built.find(b => b.email === normEmail(req.query.email));
+        if (!r) return res.status(404).json({ error: 'Esta dirección no recibe boletín para esa semana.' });
+        const unsub = await getUnsubscribeUrl(r.email);
+        res.json({ success: true, email: r.email, subject: r.subject, html: buildFollowupHtml(null, '', r.body, r.salutation, unsub, r.lang) });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
 // ── GET /api/admin/daily-pending-check ───────────────────────────────────────
 // Unlike every other notification in this file (which fires once, at the
 // moment something happens, and can be missed — unread email, Brevo hiccup,

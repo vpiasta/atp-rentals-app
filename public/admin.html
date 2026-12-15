@@ -648,6 +648,21 @@
                     <div id="campaign-history-list" style="max-height:420px;overflow-y:auto;">Cargando...</div>
                 </div>
 
+                <!-- Weekly digest preview (2026-12-15): look only, never sends -->
+                <button type="button" id="digest-btn" onclick="toggleDigestPanel()" style="display:block;width:100%;padding:12px 16px;margin-bottom:1rem;background:#1a6b4a;color:#ffffff;border:2px solid #3fbf8a;border-radius:8px;cursor:pointer;font-size:1.05rem;font-weight:700;letter-spacing:0.02em;">📬 Boletín semanal — ver destinatarios y lo que recibe cada uno</button>
+                <div id="digest-panel" style="display:none;background:#111;border:1px solid #2f6b55;border-radius:8px;padding:1rem;margin-bottom:1rem;">
+                    <p style="font-size:0.8rem;color:#ccc;margin:0 0 0.6rem;line-height:1.5;">Se envía solo, cada lunes a las 8:45, por la semana anterior (lunes a domingo): las novedades del blog y de TPSipedia a todos con consentimiento, y a cada miembro activo la actividad de su propia página. Quien no tiene nada nuevo no recibe correo. Aquí solo se mira; nada se envía.</p>
+                    <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:0.6rem;font-size:0.85rem;">
+                        <label style="cursor:pointer;"><input type="radio" name="digest-week" value="last" checked onchange="loadDigestList()"> Semana pasada (la del lunes)</label>
+                        <label style="cursor:pointer;"><input type="radio" name="digest-week" value="current" onchange="loadDigestList()"> Semana en curso (hasta ahora)</label>
+                    </div>
+                    <div id="digest-list" style="max-height:360px;overflow-y:auto;">Cargando...</div>
+                    <div id="digest-preview" style="display:none;margin-top:0.8rem;">
+                        <div id="digest-preview-subject" style="font-size:0.85rem;color:#adf5ad;margin-bottom:0.4rem;"></div>
+                        <iframe id="digest-preview-frame" style="width:100%;height:600px;border:1px solid #333;border-radius:6px;background:#fff;"></iframe>
+                    </div>
+                </div>
+
                 <div style="display:flex;flex-direction:column;gap:1rem;">
 
                     <div style="background:#1a2a2a;border:1px solid #2a5a5a;border-radius:8px;padding:1rem;">
@@ -4175,6 +4190,57 @@ async function addFbSelectionToWaQueue() {
 // ── Campaign history panel ────────────────────────────────────────────────────
 // Always refetches on open rather than caching — campaigns keep updating
 // their sent/error counts in the background for a while after they're sent.
+// ── Weekly digest preview (2026-12-15) ───────────────────────────────────────
+function _dgEsc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c])); }
+function _dgWeek() { return (document.querySelector('input[name="digest-week"]:checked') || {}).value || 'last'; }
+function toggleDigestPanel() {
+    const panel = document.getElementById('digest-panel');
+    const show = panel.style.display === 'none';
+    panel.style.display = show ? 'block' : 'none';
+    document.getElementById('digest-btn').textContent = show ? '✕ Ocultar Boletín semanal' : '📬 Boletín semanal — ver destinatarios y lo que recibe cada uno';
+    if (show) loadDigestList();
+}
+async function loadDigestList() {
+    const list = document.getElementById('digest-list');
+    document.getElementById('digest-preview').style.display = 'none';
+    list.innerHTML = 'Cargando...';
+    try {
+        const res = await adminFetch('/api/admin/weekly-digest/list?week=' + _dgWeek());
+        const d = await res.json();
+        if (!d.success) throw new Error(d.error || 'Error');
+        const status = d.week === 'current'
+            ? '<span style="color:#FFD700;">Vista previa: la semana aún no termina, los números pueden crecer.</span>'
+            : (d.sent_at ? `<span style="color:#adf5ad;">✅ Ya enviado el ${new Date(d.sent_at).toLocaleString('es-PA', { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' })} (ver Historial de Campañas).</span>`
+                         : '<span style="color:#FFD700;">Aún no enviado: se envía el lunes a las 8:45.</span>');
+        const head = `<div style="font-size:0.85rem;margin-bottom:0.5rem;">Semana <strong>${_dgEsc(d.range)}</strong> · ${d.news_items} novedad(es) del blog/TPSipedia · <strong>${d.recipients.length}</strong> destinatario(s)<br>${status}</div>`;
+        if (!d.recipients.length) { list.innerHTML = head + '<div style="color:#aaa;">Nadie recibe correo esa semana: no hubo novedades ni actividad en páginas de miembros.</div>'; return; }
+        const rows = d.recipients.map(r => {
+            const stats = r.listings.map(l => `${_dgEsc(l.name)}: <strong>${l.events.total}</strong> evento(s)`).join('<br>') || '<span style="color:#777;">solo novedades</span>';
+            return `<tr style="border-bottom:1px solid #2a2a2a;">
+                <td style="padding:4px 6px;">${_dgEsc(r.email)}${r.lang === 'en' ? ' <span style="color:#7ec8e3;">(EN)</span>' : ''}</td>
+                <td style="padding:4px 6px;font-size:0.8rem;">${stats}</td>
+                <td style="padding:4px 6px;font-size:0.8rem;color:#ccc;">${_dgEsc(r.subject)}</td>
+                <td style="padding:4px 6px;"><button onclick="showDigestEmail('${_dgEsc(r.email)}')" class="action-btn edit" style="white-space:nowrap;">👁️ Ver correo</button></td></tr>`;
+        }).join('');
+        list.innerHTML = head + `<table style="width:100%;border-collapse:collapse;font-size:0.85rem;">
+            <tr style="color:#aaa;text-align:left;"><th style="padding:4px 6px;">Destinatario</th><th style="padding:4px 6px;">Actividad de su página</th><th style="padding:4px 6px;">Asunto</th><th></th></tr>${rows}</table>`;
+    } catch (e) { list.innerHTML = '<span style="color:#ff7070;">Error: ' + e.message + '</span>'; }
+}
+async function showDigestEmail(email) {
+    const box = document.getElementById('digest-preview');
+    const subj = document.getElementById('digest-preview-subject');
+    box.style.display = 'block';
+    subj.textContent = 'Cargando...';
+    try {
+        const res = await adminFetch('/api/admin/weekly-digest/email?week=' + _dgWeek() + '&email=' + encodeURIComponent(email));
+        const d = await res.json();
+        if (!d.success) throw new Error(d.error || 'Error');
+        subj.innerHTML = `Para: <strong>${_dgEsc(d.email)}</strong> · Asunto: <strong>${_dgEsc(d.subject)}</strong>`;
+        document.getElementById('digest-preview-frame').srcdoc = d.html;
+        box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e) { subj.innerHTML = '<span style="color:#ff7070;">Error: ' + e.message + '</span>'; }
+}
+
 function toggleCampaignHistory() {
     const panel = document.getElementById('campaign-history-panel');
     const show = panel.style.display === 'none';
