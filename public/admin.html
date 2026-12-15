@@ -4292,11 +4292,52 @@ function renderCampaignHistory(rows) {
                     No se puede reanudar. Recibirá por correo la lista de direcciones que no la recibieron, para enviarla de nuevo si quiere.
                 </div>
             </div>` : ''}
+            ${c.channel === 'email' ? `<button onclick="toggleCampaignRecipients(${c.id}, ${i})" style="margin-top:4px;margin-right:4px;background:#1a6b4a;border:1px solid #3fbf8a;color:#fff;border-radius:4px;padding:2px 8px;font-size:0.75rem;cursor:pointer;">👥 Destinatarios</button>` : ''}
             ${c.body_html ? `<button onclick="document.getElementById('camp-hist-body-${i}').style.display=document.getElementById('camp-hist-body-${i}').style.display==='none'?'block':'none'" style="margin-top:4px;background:none;border:1px solid #555;color:#aaa;border-radius:4px;padding:2px 8px;font-size:0.75rem;cursor:pointer;">Ver contenido</button>
-            ${c.channel !== 'whatsapp' ? `<button onclick="reuseCampaign(${i})" style="margin-top:4px;margin-left:4px;background:#6a3fc8;border:1px solid #9b7af0;color:#fff;border-radius:4px;padding:2px 8px;font-size:0.75rem;cursor:pointer;">↩️ Usar en el editor</button>` : ''}
+            ${c.channel !== 'whatsapp' && !String(c.target_description || '').startsWith('Boletín semanal') ? `<button onclick="reuseCampaign(${i})" style="margin-top:4px;margin-left:4px;background:#6a3fc8;border:1px solid #9b7af0;color:#fff;border-radius:4px;padding:2px 8px;font-size:0.75rem;cursor:pointer;">↩️ Usar en el editor</button>` : ''}
             <div id="camp-hist-body-${i}" style="display:none;background:#1a1a1a;border:1px solid #333;border-radius:6px;padding:0.7rem;margin-top:6px;font-size:0.82rem;color:#ccc;max-height:260px;overflow-y:auto;">${c.body_html}</div>` : ''}
+            <div id="camp-hist-recips-${i}" style="display:none;margin-top:6px;"></div>
         </div>`;
     }).join('');
+}
+
+// ── Who received a campaign, and exactly what each one got (2026-12-15) ──────
+async function toggleCampaignRecipients(campaignId, i) {
+    const box = document.getElementById('camp-hist-recips-' + i);
+    if (box.style.display === 'block') { box.style.display = 'none'; return; }
+    box.style.display = 'block';
+    box.innerHTML = '<div style="color:#aaa;font-size:0.8rem;">Cargando...</div>';
+    try {
+        const res = await adminFetch('/api/admin/campaigns/' + campaignId + '/recipients');
+        const d = await res.json();
+        if (!d.success) throw new Error(d.error || 'Error');
+        const st = { sent: '✅ enviado', error: '❌ error', pending: '⏳ pendiente', sending: '⏳ enviando', cancelled: '⛔ no enviado' };
+        const rows = d.recipients.map(r => `<tr style="border-bottom:1px solid #2a2a2a;">
+            <td style="padding:3px 6px;">${_dgEsc(r.email)}${r.hotel ? `<br><span style="color:#888;font-size:0.75rem;">${_dgEsc(r.hotel)}</span>` : ''}</td>
+            <td style="padding:3px 6px;font-size:0.78rem;color:#ccc;">${_dgEsc(r.subject || '')}</td>
+            <td style="padding:3px 6px;font-size:0.78rem;white-space:nowrap;" title="${_dgEsc(r.error || '')}">${st[r.status] || _dgEsc(r.status)}${r.sent_at ? '<br><span style="color:#888;">' + fmtDateTime(r.sent_at) + '</span>' : ''}</td>
+            <td style="padding:3px 6px;"><button onclick="showCampaignRecipientEmail(${campaignId}, ${r.id}, ${i})" style="background:none;border:1px solid #3fbf8a;color:#adf5ad;border-radius:4px;padding:2px 8px;font-size:0.75rem;cursor:pointer;white-space:nowrap;">👁️ Ver correo</button></td></tr>`).join('');
+        box.innerHTML = `<div style="background:#0d1a14;border:1px solid #2f6b55;border-radius:6px;padding:0.6rem;">
+            <div style="max-height:260px;overflow-y:auto;"><table style="width:100%;border-collapse:collapse;font-size:0.82rem;">${rows}</table></div>
+            <div id="camp-hist-mail-${i}" style="display:none;margin-top:0.6rem;">
+                <div id="camp-hist-mail-subj-${i}" style="font-size:0.82rem;color:#adf5ad;margin-bottom:0.3rem;"></div>
+                <iframe id="camp-hist-mail-frame-${i}" style="width:100%;height:560px;border:1px solid #333;border-radius:6px;background:#fff;"></iframe>
+            </div></div>`;
+    } catch (e) { box.innerHTML = '<span style="color:#ff7070;">Error: ' + e.message + '</span>'; }
+}
+async function showCampaignRecipientEmail(campaignId, recipientId, i) {
+    const wrap = document.getElementById('camp-hist-mail-' + i);
+    const subj = document.getElementById('camp-hist-mail-subj-' + i);
+    wrap.style.display = 'block';
+    subj.textContent = 'Cargando...';
+    try {
+        const res = await adminFetch('/api/admin/campaigns/' + campaignId + '/recipients/' + recipientId + '/email');
+        const d = await res.json();
+        if (!d.success) throw new Error(d.error || 'Error');
+        subj.innerHTML = `Para: <strong>${_dgEsc(d.email)}</strong> · Asunto: <strong>${_dgEsc(d.subject)}</strong>`;
+        document.getElementById('camp-hist-mail-frame-' + i).srcdoc = d.html;
+        wrap.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e) { subj.innerHTML = '<span style="color:#ff7070;">Error: ' + e.message + '</span>'; }
 }
 
 // Load a past campaign's subject and text into the editor exactly as it was sent

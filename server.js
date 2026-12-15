@@ -2449,6 +2449,42 @@ app.post('/api/admin/wa-queue/:id/skip', requireAdmin, async (req, res) => {
 // which funnel through sendToRosterList) and every WhatsApp queue batch
 // (wa-queue/add). Built so a quick look answers "what was the latest
 // campaign?" without having to remember or dig through event_log.
+// ── Campaign history: who got it, and exactly what each one received (2026-12-15)
+// The e-mail is rebuilt from the stored recipient row the same way it was sent
+// (buildCampaignEmail) — for the weekly digest each row holds its own subject
+// and text, so this is exactly what that person got.
+app.get('/api/admin/campaigns/:id/recipients', requireAdmin, async (req, res) => {
+    try {
+        const out = [];
+        for (let from = 0; ; from += 1000) {
+            const { data, error } = await supabaseAdmin.from('campaign_recipients')
+                .select('id, email, status, sent_at, error, member')
+                .eq('campaign_id', parseInt(req.params.id, 10)).order('id', { ascending: true }).range(from, from + 999);
+            if (error) throw new Error(error.message);
+            (data || []).forEach(r => out.push({ id: r.id, email: r.email, status: r.status, sent_at: r.sent_at, error: r.error,
+                subject: r.member?.subject || null, hotel: r.member?.hotel || null }));
+            if (!data || data.length < 1000) break;
+        }
+        res.json({ success: true, recipients: out });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.get('/api/admin/campaigns/:id/recipients/:rid/email', requireAdmin, async (req, res) => {
+    try {
+        const { data: campaign } = await supabaseAdmin.from('campaigns')
+            .select('id, subject, body_html, from_email').eq('id', parseInt(req.params.id, 10)).single();
+        const { data: r } = await supabaseAdmin.from('campaign_recipients')
+            .select('email, member, status').eq('id', parseInt(req.params.rid, 10)).eq('campaign_id', parseInt(req.params.id, 10)).single();
+        if (!campaign || !r) return res.status(404).json({ error: 'No encontrado' });
+        const mail = await buildCampaignEmail(campaign, { ...(r.member || {}), email: r.email });
+        res.json({ success: true, email: r.email, status: r.status, subject: mail.subject, html: mail.html });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
 app.get('/api/admin/campaigns', requireAdmin, async (req, res) => {
     const { data, error } = await supabaseAdmin
         .from('campaigns')
