@@ -4439,6 +4439,239 @@ app.get('/api/admin/send-weekly-report', async (req, res) => {
     }
 });
 
+// ═══ Weekly digest (2026-12-15) ══════════════════════════════════════════════
+// Once a week (GitHub Actions, Monday morning), every address with consent
+// (confirmed subscribers + active members — same rule as all campaigns, see
+// getConsentState) gets ONE e-mail with what is new for them:
+//   - blog posts and TPSipedia pages published during the week → everyone
+//   - their own listing's activity (listing_events) → active members only,
+//     and only if their listing had at least one event that week
+// Someone with nothing new gets no e-mail at all. The week is the 7 days
+// before this Monday 00:00 Panama time. Admin visits (settings.admin_ip) are
+// not counted. Sent through the normal campaign system (daily cap, history,
+// completion report with a real copy) — each recipient row carries its own
+// subject and body (member.subject / member.body_html).
+//   GET /api/admin/weekly-digest?secret=…            send (once per week)
+//   GET /api/admin/weekly-digest?secret=…&dry=1      list who would get what, send nothing
+//   GET /api/admin/weekly-digest?secret=…&dry=1&preview=<email>   that recipient's e-mail as HTML
+//   GET /api/admin/weekly-digest?secret=…&force=1    send again for a week already sent
+const DIGEST_EVENT_LABELS = {
+    es: { listing_view: 'Visitas a su página', photo_browse: 'Fotos vistas', whatsapp_click: 'Clics en WhatsApp',
+          email_click: 'Clics en correo electrónico', website_click: 'Clics en su sitio web', booking_click: 'Clics en reservar' },
+    en: { listing_view: 'Listing page views', photo_browse: 'Photo browses', whatsapp_click: 'WhatsApp clicks',
+          email_click: 'Email clicks', website_click: 'Website clicks', booking_click: 'Booking clicks' }
+};
+const DIGEST_MONTHS = {
+    es: ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'],
+    en: ['January','February','March','April','May','June','July','August','September','October','November','December']
+};
+
+// The 7 days before the most recent Monday 00:00 in Panama (UTC-5, no DST)
+function digestWeek(now = new Date()) {
+    const pa = new Date(now.getTime() - 5 * 3600 * 1000);                  // Panama wall clock, read via getUTC*
+    const daysSinceMonday = (pa.getUTCDay() + 6) % 7;
+    const endUtc = Date.UTC(pa.getUTCFullYear(), pa.getUTCMonth(), pa.getUTCDate() - daysSinceMonday, 5, 0, 0);
+    const startUtc = endUtc - 7 * 24 * 3600 * 1000;
+    const lastDay = new Date(endUtc - 24 * 3600 * 1000 - 5 * 3600 * 1000);  // Sunday, Panama date
+    const firstDay = new Date(startUtc - 5 * 3600 * 1000);                   // Monday, Panama date
+    return { start: new Date(startUtc).toISOString(), end: new Date(endUtc).toISOString(),
+             key: firstDay.toISOString().slice(0, 10), firstDay, lastDay };
+}
+
+function digestRange(week, lang) {
+    const m = DIGEST_MONTHS[lang], a = week.firstDay, b = week.lastDay;
+    const d1 = a.getUTCDate(), d2 = b.getUTCDate(), y = b.getUTCFullYear();
+    const m1 = m[a.getUTCMonth()], m2 = m[b.getUTCMonth()];
+    if (lang === 'es') return a.getUTCMonth() === b.getUTCMonth() ? `del ${d1} al ${d2} de ${m2} de ${y}` : `del ${d1} de ${m1} al ${d2} de ${m2} de ${y}`;
+    return a.getUTCMonth() === b.getUTCMonth() ? `${m2} ${d1}–${d2}, ${y}` : `${m1} ${d1} – ${m2} ${d2}, ${y}`;
+}
+
+function digestEsc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+async function buildWeeklyDigest(week) {
+    // ── What was published this week ──
+    const { data: posts } = await supabaseAdmin.from('blog_posts')
+        .select('slug, title_en, title_es, excerpt_en, excerpt_es, published_at')
+        .eq('status', 'published').gte('published_at', week.start).lt('published_at', week.end)
+        .order('published_at', { ascending: true });
+    const { data: pages } = await supabaseAdmin.from('tpsipedia_pages')
+        .select('slug_en, slug_es, question_en, question_es, short_answer_en, short_answer_es, published_at')
+        .eq('status', 'published').gte('published_at', week.start).lt('published_at', week.end)
+        .order('published_at', { ascending: true });
+    const news = { es: [], en: [] };
+    for (const lang of ['es', 'en']) {
+        const other = lang === 'es' ? 'en' : 'es';
+        (posts || []).forEach(p => news[lang].push({
+            kind: 'blog',
+            title: p[`title_${lang}`] || p[`title_${other}`],
+            text: p[`excerpt_${lang}`] || p[`excerpt_${other}`] || '',
+            url: `${SITE_URL}/blog-post.php?slug=${encodeURIComponent(p.slug)}&lang=${lang}`
+        }));
+        (pages || []).forEach(p => news[lang].push({
+            kind: 'tpsipedia',
+            title: p[`question_${lang}`] || p[`question_${other}`],
+            text: String(p[`short_answer_${lang}`] || p[`short_answer_${other}`] || '').replace(/<[^>]+>/g, '').slice(0, 220),
+            url: lang === 'es' ? `${SITE_URL}/tpsipedia.php?slug=${encodeURIComponent(p.slug_es)}&lang=es` : `${SITE_URL}/tpsipedia.php?slug=${encodeURIComponent(p.slug_en)}`
+        }));
+    }
+
+    // ── Activity per listing this week (admin's own visits excluded) ──
+    const adminIp = await getAdminIP();
+    const statsByListing = {};
+    for (let from = 0; ; from += 1000) {
+        let q = supabaseAdmin.from('listing_events').select('listing_id, event_type')
+            .gte('created_at', week.start).lt('created_at', week.end)
+            .not('listing_id', 'is', null).neq('event_type', 'site_visit')
+            .range(from, from + 999);
+        if (adminIp) q = q.or(`ip.is.null,ip.neq.${adminIp}`);
+        const { data, error } = await q;
+        if (error) throw new Error('listing_events: ' + error.message);
+        (data || []).forEach(e => {
+            const s = statsByListing[e.listing_id] || (statsByListing[e.listing_id] = { total: 0 });
+            s[e.event_type] = (s[e.event_type] || 0) + 1;
+            s.total++;
+        });
+        if (!data || data.length < 1000) break;
+    }
+
+    // ── Active members (incl. trials): address → their listings ──
+    const today = new Date().toISOString().split('T')[0];
+    const { data: members } = await supabaseAdmin.from('listings')
+        .select('id, name, slug, email, email_member, membership_paid_until')
+        .eq('is_member', true).gte('membership_paid_until', today);
+    const listingsByEmail = {};
+    (members || []).forEach(l => {
+        const addrs = splitEmails(l.email_member).length ? splitEmails(l.email_member) : splitEmails(l.email);
+        addrs.forEach(e => (listingsByEmail[e] = listingsByEmail[e] || []).push(l));
+    });
+
+    // ── Everyone with consent ──
+    const { statusByEmail, memberEmails, hasConsent } = await getConsentState(null);
+    const candidates = new Set([...Object.keys(statusByEmail), ...memberEmails]);
+    const { data: langRows } = await supabaseAdmin.from('email_subscribers').select('email, lang');
+    const langByEmail = {};
+    (langRows || []).forEach(r => { langByEmail[r.email] = r.lang === 'en' ? 'en' : 'es'; });
+
+    const recipients = [];
+    for (const email of candidates) {
+        if (!hasConsent(email)) continue;
+        const lang = langByEmail[email] || 'es';
+        const own = (listingsByEmail[email] || []).filter(l => statsByListing[l.id]?.total > 0);
+        const items = news[lang];
+        if (!own.length && !items.length) continue;                 // nothing new for this person → no e-mail
+        recipients.push({ email, lang, listings: own, items });
+    }
+    return { recipients, statsByListing, newsCount: news.es.length };
+}
+
+function digestEmailParts(r, week, statsByListing) {
+    const es = r.lang === 'es';
+    const L = DIGEST_EVENT_LABELS[r.lang];
+    const range = digestRange(week, r.lang);
+    let body = '';
+
+    if (r.listings.length) {
+        for (const l of r.listings) {
+            const s = statsByListing[l.id];
+            const rows = Object.keys(L).filter(k => s[k]).map(k =>
+                `<tr><td style="padding:4px 12px 4px 0;">${L[k]}</td><td style="padding:4px 0;text-align:right;"><strong>${s[k]}</strong></td></tr>`).join('');
+            const url = l.slug ? `${SITE_URL}/listing.php?slug=${encodeURIComponent(l.slug)}${es ? '&lang=es' : ''}` : `${SITE_URL}/listing.php?id=${l.id}${es ? '&lang=es' : ''}`;
+            body += es
+                ? `<p>Trusted Panama Stays tiene el gusto de informarle que <a href="${url}">la página de <strong>${digestEsc(l.name)}</strong></a> en nuestro directorio registró <strong>${s.total} ${s.total === 1 ? 'evento' : 'eventos'}</strong> en la semana ${range}:</p>`
+                : `<p>Trusted Panama Stays is happy to let you know that <a href="${url}">the page of <strong>${digestEsc(l.name)}</strong></a> in our directory recorded <strong>${s.total} ${s.total === 1 ? 'event' : 'events'}</strong> during the week of ${range}:</p>`;
+            body += `<table style="border-collapse:collapse;margin:0 0 1rem 0.5rem;">${rows}</table>`;
+        }
+        body += es
+            ? `<p>Las consultas que le llegan desde su página en el directorio se reconocen fácilmente: el asunto del correo o el mensaje de WhatsApp comienza con «Consulta via TrustedPanamaStays.com».</p>`
+            : `<p>Inquiries that reach you from your directory page are easy to recognize: the email subject or the WhatsApp message starts with "Inquiry via TrustedPanamaStays.com".</p>`;
+    }
+
+    if (r.items.length) {
+        body += `<h3 style="color:#005ca9;margin:1.4rem 0 0.5rem;">${es ? 'Nuevo esta semana en Trusted Panama Stays' : 'New this week on Trusted Panama Stays'}</h3><ul style="padding-left:1.2rem;">`;
+        body += r.items.map(it => `<li style="margin-bottom:0.6rem;"><a href="${it.url}"><strong>${digestEsc(it.title)}</strong></a>`
+            + `${it.kind === 'tpsipedia' ? ' <span style="color:#888;font-size:0.85em;">(TPSipedia)</span>' : ''}`
+            + `${it.text ? `<br><span style="color:#444;">${digestEsc(it.text)}</span>` : ''}</li>`).join('');
+        body += '</ul>';
+    }
+
+    let subject;
+    if (r.listings.length) {
+        const total = r.listings.reduce((n, l) => n + statsByListing[l.id].total, 0);
+        subject = r.listings.length === 1
+            ? (es ? `${r.listings[0].name}: ${total} ${total === 1 ? 'evento' : 'eventos'} en su página esta semana` : `${r.listings[0].name}: ${total} ${total === 1 ? 'event' : 'events'} on your page this week`)
+            : (es ? `Sus páginas en Trusted Panama Stays: ${total} eventos esta semana` : `Your Trusted Panama Stays pages: ${total} events this week`);
+    } else {
+        subject = r.items.length === 1
+            ? (es ? `Nuevo en Trusted Panama Stays: ${r.items[0].title}` : `New on Trusted Panama Stays: ${r.items[0].title}`)
+            : (es ? `Novedades de Trusted Panama Stays (${range})` : `What's new on Trusted Panama Stays (${range})`);
+    }
+    const salutation = r.listings.length === 1
+        ? (es ? `Estimado/a propietario/a de <strong>${digestEsc(r.listings[0].name)}</strong>,` : `Dear owner of <strong>${digestEsc(r.listings[0].name)}</strong>,`)
+        : (es ? 'Estimado/a lector/a,' : 'Dear reader,');
+    return { subject: subject.slice(0, 180), body, salutation };
+}
+
+app.get('/api/admin/weekly-digest', async (req, res) => {
+    if (req.query.secret !== process.env.ADMIN_SECRET) return res.status(403).send('Denied');
+    const dry = req.query.dry === '1', force = req.query.force === '1';
+    try {
+        const week = digestWeek();
+        const { data: last } = await supabaseAdmin.from('settings').select('value').eq('key', 'weekly_digest_last_week').maybeSingle();
+        if (!dry && !force && last?.value === week.key) {
+            return res.json({ success: true, skipped: `week starting ${week.key} was already sent` });
+        }
+        const { recipients, statsByListing, newsCount } = await buildWeeklyDigest(week);
+        const built = recipients.map(r => ({ ...r, ...digestEmailParts(r, week, statsByListing) }));
+
+        if (dry) {
+            if (req.query.preview) {
+                const r = built.find(b => b.email === normEmail(req.query.preview));
+                if (!r) return res.status(404).send('This address gets no digest this week.');
+                const unsub = await getUnsubscribeUrl(r.email);
+                return res.type('html').send(`<p style="font-family:Arial;color:#666;">Asunto: <strong>${digestEsc(r.subject)}</strong></p>`
+                    + buildFollowupHtml(null, '', r.body, r.salutation, unsub, r.lang));
+            }
+            return res.json({ success: true, dry: true, week: week.key, news_items: newsCount,
+                recipients: built.map(b => ({ email: b.email, lang: b.lang, subject: b.subject,
+                    listings: b.listings.map(l => ({ id: l.id, name: l.name, events: statsByListing[l.id] })), news: b.items.length })) });
+        }
+
+        const markSent = () => supabaseAdmin.from('settings').upsert({ key: 'weekly_digest_last_week', value: week.key, updated_at: new Date().toISOString() }, { onConflict: 'key' });
+        if (!built.length) {
+            await markSent();
+            await logEvent('weekly_digest_nothing_to_send', { week: week.key });
+            return res.json({ success: true, week: week.key, sent: 0, note: 'nothing new this week' });
+        }
+        const withStats = built.filter(b => b.listings.length).length;
+        const sender = resolveSender(null);
+        const { data: camp, error: campErr } = await supabaseAdmin.from('campaigns').insert({
+            subject: `Boletín semanal ${digestRange(week, 'es')}`,
+            body_html: '<p>(Cada destinatario recibe su propio contenido.)</p>',
+            from_email: sender.email, channel: 'email',
+            target_description: `Boletín semanal ${week.key}: ${withStats} con estadísticas, ${built.length - withStats} solo novedades`,
+            recipient_count: built.length, status: 'sending'
+        }).select('id').single();
+        if (campErr) throw new Error('campaigns: ' + campErr.message);
+        const rows = built.map(b => ({
+            campaign_id: camp.id, email: b.email, status: 'pending',
+            member: { kind: 'digest', lang: b.lang, subject: b.subject, body_html: b.body, salutation: b.salutation,
+                      hotel: b.listings[0]?.name || null, id: b.listings[0]?.id || null }
+        }));
+        const { error: recErr } = await supabaseAdmin.from('campaign_recipients').insert(rows);
+        if (recErr) {
+            await supabaseAdmin.from('campaigns').update({ status: 'failed', finished_at: new Date().toISOString() }).eq('id', camp.id);
+            throw new Error('campaign_recipients: ' + recErr.message);
+        }
+        await markSent();   // only now: a failed start above can simply be retried
+        await logEvent('weekly_digest_started', { week: week.key, campaign_id: camp.id, recipients: built.length, with_stats: withStats });
+        processCampaign(camp.id).catch(err => console.error('weekly digest send:', err.message));   // runs on; report e-mailed to admin at the end
+        res.json({ success: true, week: week.key, campaign_id: camp.id, recipients: built.length, with_stats: withStats });
+    } catch (err) {
+        console.error('weekly-digest:', err.message);
+        res.status(500).json({ error: err.message });
+    }
+});
+
 // ── GET /api/admin/daily-pending-check ───────────────────────────────────────
 // Unlike every other notification in this file (which fires once, at the
 // moment something happens, and can be missed — unread email, Brevo hiccup,
@@ -4636,7 +4869,10 @@ const EMAIL_SIGNATURE_HTML = `
   </tr>
 </table>`;
 
-function buildFollowupHtml(hotel, manager, bodyContent, salutationOverride, unsubUrl) {
+// lang (optional, 2026-12-15): 'en' gives an English footer and default
+// greeting, for subscribers who chose English. Default 'es' = unchanged.
+function buildFollowupHtml(hotel, manager, bodyContent, salutationOverride, unsubUrl, lang) {
+    const en = lang === 'en';
     let salutationLine;
     if (salutationOverride) {
         salutationLine = salutationOverride;
@@ -4645,7 +4881,7 @@ function buildFollowupHtml(hotel, manager, bodyContent, salutationOverride, unsu
         const greeting = firstName && firstName.length > 2
             ? (hotel ? `${firstName}, propietario/a de <strong>${hotel}</strong>` : firstName)
             : (hotel ? `propietario/a de <strong>${hotel}</strong>` : 'propietario/a');
-        salutationLine = `Estimado/a ${greeting},`;
+        salutationLine = en ? (hotel ? `Dear owner of <strong>${hotel}</strong>,` : 'Dear owner,') : `Estimado/a ${greeting},`;
     }
         return `<html><body style="font-family:Arial,sans-serif;font-size:14px;color:#111;margin:0;padding:0;">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="600" align="center" style="margin:0 auto 1.5rem;">
@@ -4663,7 +4899,9 @@ ${EMAIL_SIGNATURE_HTML}
 <p style="color:#888;font-size:0.78rem;">
     Trusted Panama Stays · Tuscany Real Estates SA · RUC 1401220-1-627960 DV21<br>
     <a href="mailto:info@trustedpanamastays.com" style="color:#7ec8e3;">info@trustedpanamastays.com</a><br>
-    Para cancelar estas comunicaciones responda con "No gracias"${unsubUrl ? ` o <a href="${unsubUrl}" style="color:#7ec8e3;">haga clic aquí para darse de baja</a>` : ''}.
+    ${en
+        ? `To stop these emails, reply "No thanks"${unsubUrl ? ` or <a href="${unsubUrl}" style="color:#7ec8e3;">click here to unsubscribe</a>` : ''}.`
+        : `Para cancelar estas comunicaciones responda con "No gracias"${unsubUrl ? ` o <a href="${unsubUrl}" style="color:#7ec8e3;">haga clic aquí para darse de baja</a>` : ''}.`}
 </p>
     </td></tr>
 </table>
@@ -5687,16 +5925,18 @@ async function sendToRosterList(targets, subject, body, from, targetDescription)
 }
 
 // Builds the exact email one recipient gets (placeholders filled in)
+// 2026-12-15: a recipient row may carry its own subject/body_html/lang (the
+// weekly digest gives everyone different content); otherwise the campaign's.
 async function buildCampaignEmail(campaign, member) {
-    const body = campaign.body_html || '';
+    const body = member.body_html || campaign.body_html || '';
     const listingUrl = body.includes('{url}') ? await resolveListingUrl(member) : null;
     const personalizedBody = listingUrl ? body.split('{url}').join(listingUrl) : body;
-    const subject = campaign.subject || '';
+    const subject = member.subject || campaign.subject || '';
     const personalizedSubject = (subject.includes('{id}') && member.id)
         ? subject.split('{id}').join(member.id)
         : subject;
     const unsubUrl = await getUnsubscribeUrl(member.email);
-    const html = buildFollowupHtml(member.hotel || member.email, member.manager || '', personalizedBody, member.salutation, unsubUrl);
+    const html = buildFollowupHtml(member.hotel || member.email, member.manager || '', personalizedBody, member.salutation, unsubUrl, member.lang);
     return { subject: personalizedSubject, html };
 }
 
@@ -5759,10 +5999,12 @@ async function processCampaign(campaignId) {
                         .update({ status: 'sent', sent_at: new Date().toISOString(), error: null }).eq('id', r.id);
                     if (!firstSent) firstSent = { ...mail, to: r.email };
                     sentLast24h++; sentThisRun++;
-                    await supabaseAdmin.from('listings')
-                        .update({ apatel_contacted_at: new Date().toISOString() })
-                        .or(`email.ilike.%${r.email}%,email_member.ilike.%${r.email}%`)
-                        .eq('apatel_member', true);
+                    if (member.kind !== 'digest') {   // the weekly digest is not an APATEL follow-up
+                        await supabaseAdmin.from('listings')
+                            .update({ apatel_contacted_at: new Date().toISOString() })
+                            .or(`email.ilike.%${r.email}%,email_member.ilike.%${r.email}%`)
+                            .eq('apatel_member', true);
+                    }
                     await logEvent('followup_sent', { hotel: member.hotel, email: r.email, listing_id: member.id || null, campaign_id: campaignId });
                     consecutiveErrors = 0;
                 } catch (err) {

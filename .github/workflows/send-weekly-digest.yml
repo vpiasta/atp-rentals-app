@@ -1,0 +1,49 @@
+name: Send Weekly Digest (owners & subscribers)
+
+on:
+  schedule:
+    - cron: '45 13 * * 1'   # Monday 8:45am Panama time (UTC-5)
+  workflow_dispatch:
+
+jobs:
+  try1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ok: ${{ steps.call.outputs.ok }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: call
+        name: Send weekly digest (try 1)
+        run: |
+          bash .github/scripts/call-site.sh no \
+            "https://trustedpanamastays.com/api/admin/weekly-digest?secret=${{ secrets.ADMIN_SECRET }}"
+
+  try2:
+    needs: try1
+    if: needs.try1.outputs.ok != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      ok: ${{ steps.call.outputs.ok }}
+    steps:
+      - run: sleep 120
+      - uses: actions/checkout@v4
+      - id: call
+        name: Send weekly digest (try 2)
+        run: |
+          bash .github/scripts/call-site.sh no \
+            "https://trustedpanamastays.com/api/admin/weekly-digest?secret=${{ secrets.ADMIN_SECRET }}"
+
+  try3:
+    needs: [try1, try2]
+    if: needs.try1.outputs.ok != 'true' && needs.try2.outputs.ok != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - run: sleep 120
+      - uses: actions/checkout@v4
+      - name: Send weekly digest (try 3)
+        run: |
+          bash .github/scripts/call-site.sh yes \
+            "https://trustedpanamastays.com/api/admin/weekly-digest?secret=${{ secrets.ADMIN_SECRET }}"
