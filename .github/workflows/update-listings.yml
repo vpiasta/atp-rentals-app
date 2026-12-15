@@ -1,17 +1,17 @@
-name: Update ATP Listings
+name: Send Trial Expiry Reminders
 
 on:
   schedule:
-    - cron: '0 8 * * *'
-  workflow_dispatch:
+    - cron: '0 13 * * *'   # 8am Panama time (UTC-5) = 1pm UTC
+  workflow_dispatch:         # Allow manual trigger
 
 jobs:
-  update:
+  send-reminders:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - name: Trigger update on live site
+      - name: Send trial expiry reminders
         run: |
-          curl -s --connect-timeout 15 --max-time 90 --retry 2 --retry-delay 10 \
-            -X POST https://trustedpanamastays.com/api/reload-pdf \
-            -H "Content-Type: application/json" \
-            -d '{"secret": "${{ secrets.ADMIN_SECRET }}"}'
+          curl -sS --fail-with-body --connect-timeout 30 --max-time 120 \
+            --retry 5 --retry-delay 60 --retry-connrefused \
+            "https://trustedpanamastays.com/api/send-trial-reminders?secret=${{ secrets.ADMIN_SECRET }}"
