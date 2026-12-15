@@ -1,17 +1,58 @@
-name: Send Trial Expiry Reminders
+name: Update ATP Listings
 
 on:
   schedule:
-    - cron: '0 13 * * *'   # 8am Panama time (UTC-5) = 1pm UTC
-  workflow_dispatch:         # Allow manual trigger
+    - cron: '0 8 * * *'
+  workflow_dispatch:
 
+# Each try runs as its own job, so it gets a new GitHub runner (and usually a
+# new IP address). The next try only starts if the previous one could not
+# connect to the site at all. See .github/scripts/call-site.sh.
 jobs:
-  send-reminders:
+  try1:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 5
+    outputs:
+      ok: ${{ steps.call.outputs.ok }}
     steps:
-      - name: Send trial expiry reminders
+      - uses: actions/checkout@v4
+      - id: call
+        name: Trigger update on live site (try 1)
         run: |
-          curl -sS --fail-with-body --connect-timeout 30 --max-time 120 \
-            --retry 5 --retry-delay 60 --retry-connrefused \
-            "https://trustedpanamastays.com/api/send-trial-reminders?secret=${{ secrets.ADMIN_SECRET }}"
+          bash .github/scripts/call-site.sh no \
+            -X POST https://trustedpanamastays.com/api/reload-pdf \
+            -H "Content-Type: application/json" \
+            -d '{"secret": "${{ secrets.ADMIN_SECRET }}"}'
+
+  try2:
+    needs: try1
+    if: needs.try1.outputs.ok != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      ok: ${{ steps.call.outputs.ok }}
+    steps:
+      - run: sleep 120
+      - uses: actions/checkout@v4
+      - id: call
+        name: Trigger update on live site (try 2)
+        run: |
+          bash .github/scripts/call-site.sh no \
+            -X POST https://trustedpanamastays.com/api/reload-pdf \
+            -H "Content-Type: application/json" \
+            -d '{"secret": "${{ secrets.ADMIN_SECRET }}"}'
+
+  try3:
+    needs: [try1, try2]
+    if: needs.try1.outputs.ok != 'true' && needs.try2.outputs.ok != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - run: sleep 120
+      - uses: actions/checkout@v4
+      - name: Trigger update on live site (try 3)
+        run: |
+          bash .github/scripts/call-site.sh yes \
+            -X POST https://trustedpanamastays.com/api/reload-pdf \
+            -H "Content-Type: application/json" \
+            -d '{"secret": "${{ secrets.ADMIN_SECRET }}"}'

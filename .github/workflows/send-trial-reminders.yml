@@ -3,13 +3,50 @@ name: Send Trial Expiry Reminders
 on:
   schedule:
     - cron: '0 13 * * *'   # 8am Panama time (UTC-5) = 1pm UTC
-  workflow_dispatch:         # Allow manual trigger
+  workflow_dispatch:
 
+# Each try runs as its own job, so it gets a new GitHub runner (and usually a
+# new IP address). The next try only starts if the previous one could not
+# connect to the site at all. See .github/scripts/call-site.sh.
 jobs:
-  send-reminders:
+  try1:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ok: ${{ steps.call.outputs.ok }}
     steps:
-      - name: Send trial expiry reminders
+      - uses: actions/checkout@v4
+      - id: call
+        name: Send trial expiry reminders (try 1)
         run: |
-          curl -s --connect-timeout 15 --max-time 100 --retry 2 --retry-delay 10 \
+          bash .github/scripts/call-site.sh no \
+            "https://trustedpanamastays.com/api/send-trial-reminders?secret=${{ secrets.ADMIN_SECRET }}"
+
+  try2:
+    needs: try1
+    if: needs.try1.outputs.ok != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      ok: ${{ steps.call.outputs.ok }}
+    steps:
+      - run: sleep 120
+      - uses: actions/checkout@v4
+      - id: call
+        name: Send trial expiry reminders (try 2)
+        run: |
+          bash .github/scripts/call-site.sh no \
+            "https://trustedpanamastays.com/api/send-trial-reminders?secret=${{ secrets.ADMIN_SECRET }}"
+
+  try3:
+    needs: [try1, try2]
+    if: needs.try1.outputs.ok != 'true' && needs.try2.outputs.ok != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - run: sleep 120
+      - uses: actions/checkout@v4
+      - name: Send trial expiry reminders (try 3)
+        run: |
+          bash .github/scripts/call-site.sh yes \
             "https://trustedpanamastays.com/api/send-trial-reminders?secret=${{ secrets.ADMIN_SECRET }}"
