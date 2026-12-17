@@ -5,11 +5,48 @@ on:
     - cron: '0 13 * * 1'   # Every Monday 8am Panama time (UTC-5)
   workflow_dispatch:         # Allow manual trigger
 
+# Each try runs as its own job, so it gets a new GitHub runner (and usually a
+# new IP address). The next try only starts if the previous one could not
+# connect to the site at all. See .github/scripts/call-site.sh.
 jobs:
-  send-report:
+  try1:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ok: ${{ steps.call.outputs.ok }}
     steps:
-      - name: Send weekly analytics report
+      - uses: actions/checkout@v4
+      - id: call
+        name: Send weekly analytics report (try 1)
         run: |
-          curl -s --connect-timeout 15 --max-time 60 --retry 2 --retry-delay 10 \
+          bash .github/scripts/call-site.sh no \
+            "https://trustedpanamastays.com/api/admin/send-weekly-report?secret=${{ secrets.ADMIN_SECRET }}"
+
+  try2:
+    needs: try1
+    if: needs.try1.outputs.ok != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      ok: ${{ steps.call.outputs.ok }}
+    steps:
+      - run: sleep 120
+      - uses: actions/checkout@v4
+      - id: call
+        name: Send weekly analytics report (try 2)
+        run: |
+          bash .github/scripts/call-site.sh no \
+            "https://trustedpanamastays.com/api/admin/send-weekly-report?secret=${{ secrets.ADMIN_SECRET }}"
+
+  try3:
+    needs: [try1, try2]
+    if: needs.try1.outputs.ok != 'true' && needs.try2.outputs.ok != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - run: sleep 120
+      - uses: actions/checkout@v4
+      - name: Send weekly analytics report (try 3)
+        run: |
+          bash .github/scripts/call-site.sh yes \
             "https://trustedpanamastays.com/api/admin/send-weekly-report?secret=${{ secrets.ADMIN_SECRET }}"
