@@ -2813,6 +2813,13 @@ function renderAtpDiffPanel() {
                 <ul style="list-style:none;margin:0.4rem 0 0;padding:0;">${flagMemberItemsHtml}</ul>
             </div>
         </div>
+        ${(d.emailChanges || []).length ? `
+        <div style="background:#1a2a3a;border-radius:8px;padding:0.8rem;margin-bottom:1rem;">
+            <strong style="color:#7ec8e3;">📧 Correo nuevo en el reporte (${d.emailChanges.length})</strong>
+            <p style="font-size:0.75rem;color:#aaa;margin:0.2rem 0 0;">Al aplicar se usa el correo del reporte. Las direcciones nuevas reciben la invitación como cualquier dirección que aún no fue invitada.</p>
+            <ul style="list-style:none;margin:0.4rem 0 0;padding:0;font-size:0.82rem;">${d.emailChanges.map(c =>
+                `<li style="padding:2px 0;">${c.name} (ID: ${c.id}): <span style="color:#888;text-decoration:line-through;">${c.oldEmail || '—'}</span> → <span style="color:#adf5ad;">${c.newEmail}</span></li>`).join('')}</ul>
+        </div>` : ''}
         <div id="atp-compare-box" style="margin-bottom:1rem;"></div>
         <button id="atp-apply-btn" onclick="applyAtpDiff()" style="padding:9px 20px;background:#005ca9;color:white;border:none;border-radius:7px;font-weight:700;cursor:pointer;">✅ Aplicar cambios${d.toFlagMembers.length?' y enviar correos de revisión':''}</button>
         <span id="atpsync-result" style="margin-left:12px;font-size:0.85rem;"></span>`;
@@ -3028,7 +3035,7 @@ async function applyAtpDiff() {
             if (job.status === 'error') throw new Error(job.error || 'Error desconocido');
             if (job.status === 'done') {
                 const d = job.result || {};
-                resultEl.innerHTML = `<span style="color:#adf5ad;">✅ Listo: ${d.inserted} agregados, ${d.updated} actualizados, ${d.deactivatedNonMembers} desactivados, ${d.flaggedMembers} marcados.</span>`;
+                resultEl.innerHTML = `<span style="color:#adf5ad;">✅ Listo: ${d.inserted} agregados, ${d.updated} actualizados, ${d.emailsChanged || 0} correos nuevos, ${d.deactivatedNonMembers} desactivados, ${d.flaggedMembers} marcados.</span>`;
                 setTimeout(() => { loadAtpDiff(); loadMembers(); }, 1500);
                 return;
             }

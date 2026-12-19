@@ -238,6 +238,14 @@ function isValidEmail(e) {
     const s = (e || '').trim();
     return EMAIL_RE.test(s) && !/(^\.|\.\.|\.@|@[-.])/.test(s);
 }
+
+// True when the ATP report gives a valid e-mail whose first address differs
+// from the one we have stored (compared case-insensitively).
+function atpEmailChanged(storedField, reportField) {
+    const rep = splitEmails(reportField)[0] || '';
+    if (!rep || !isValidEmail(rep)) return false;
+    return rep !== (splitEmails(storedField)[0] || '');
+}
 const EMAIL_DOMAIN_TYPOS = {
     'gmaill.com': 'gmail.com', 'gmaiil.com': 'gmail.com', 'gmial.com': 'gmail.com', 'gamil.com': 'gmail.com',
     'gmail.co': 'gmail.com', 'gmail.con': 'gmail.com', 'gmail.cm': 'gmail.com', 'gmail.om': 'gmail.com',
@@ -323,6 +331,7 @@ async function computeAtpDiff(parsedRentals) {
     const seenIds = new Set();
     const toInsert = [];
     const toReactivate = [];
+    const emailChanges = [];
     let tempIdCounter = 0;
     for (const rental of parsedRentals) {
         const key   = `${normalize(rental.name)}|${normalize(rental.province)}`;
@@ -330,6 +339,9 @@ async function computeAtpDiff(parsedRentals) {
         if (match) {
             seenIds.add(match.id);
             if (!match.atp_active) toReactivate.push({ id: match.id, name: match.name });
+            if (atpEmailChanged(match.email, rental.email)) {
+                emailChanges.push({ id: match.id, name: match.name, province: match.province, oldEmail: match.email || '', newEmail: rental.email });
+            }
         } else {
             toInsert.push({
                 tempId:      tempIdCounter++,
@@ -399,7 +411,7 @@ async function computeAtpDiff(parsedRentals) {
         if (ex && ex.id !== n.possibleMatchId) n.existingContactMatch = { id: ex.id, name: ex.name, province: ex.province, active: !!ex.atp_active };
     });
 
-    return { toInsert, toReactivate, toDeactivateNonMembers, toFlagMembers, totalParsed: parsedRentals.length };
+    return { toInsert, toReactivate, toDeactivateNonMembers, toFlagMembers, emailChanges, totalParsed: parsedRentals.length };
 }
 
 // ── Email the owner whenever a new/unreviewed ATP diff is waiting ──
@@ -434,6 +446,13 @@ async function notifyAtpDiffPending(diff) {
         <strong style="color:#555;">➖ Ya no en el reporte — no miembros (${diff.toDeactivateNonMembers.length})</strong>
         ${listOrNone(diff.toDeactivateNonMembers)}
     </div>
+    ${(diff.emailChanges || []).length ? `
+    <div style="background:#f0f7ff;border:1px solid #c0d8f0;border-radius:8px;padding:1rem;margin:1rem 0;">
+        <strong style="color:#005ca9;">📧 Correo nuevo en el reporte (${diff.emailChanges.length})</strong>
+        <p style="font-size:0.82rem;color:#666;margin:0.3rem 0 0;">Al aplicar, se usará el correo nuevo. Recibirá la invitación como cualquier dirección nueva.</p>
+        <ul style="margin:0.3rem 0 0 1.2rem;font-size:0.85rem;">${diff.emailChanges.map(c =>
+            `<li>${c.name} (ID: ${c.id}): <code>${c.oldEmail || '—'}</code> → <code>${c.newEmail}</code></li>`).join('')}</ul>
+    </div>` : ''}
     ${PDF_EMAIL_NOTES.length ? `
     <div style="background:#fffbea;border:1px solid #f0d98c;border-radius:8px;padding:1rem;margin:1rem 0;">
         <strong style="color:#8a6d00;">📧 Correos del reporte revisados (${PDF_EMAIL_NOTES.length})</strong>
@@ -498,6 +517,7 @@ async function mergeListingsWithDB(parsedRentals) {
       const existingMap = new Map();
       (existing || []).forEach(l => existingMap.set(`${normalize(l.name)}|${normalize(l.province)}`, l));
       const seenIds = new Set();
+      const emailChanges = [];
       let inserted = 0, updated = 0;
 
     for (const rental of parsedRentals) {
@@ -512,8 +532,13 @@ async function mergeListingsWithDB(parsedRentals) {
                 updates.rental_type = rental.rental_type;
                 match.rental_type = rental.rental_type;
             }
-            // A stored e-mail that is not a valid address is replaced by the report's (pre-checked) one
-            if (rental.email && isValidEmail(rental.email) && !isValidEmail(match.email) && rental.email !== match.email) {
+            // 2026-12-19: listings.email is the ATP field, so it follows the report
+            // whenever the report gives a different valid address (before, only
+            // invalid stored addresses were replaced, so an owner who corrected a
+            // dead address at the ATP never reached us). The new address has never
+            // been invited, so the consent invitation picks it up automatically.
+            if (atpEmailChanged(match.email, rental.email)) {
+                emailChanges.push({ listing_id: match.id, name: match.name, old_email: match.email || '', new_email: rental.email });
                 updates.email = rental.email;
                 match.email = rental.email;
             }
@@ -557,8 +582,10 @@ async function mergeListingsWithDB(parsedRentals) {
         await logEvent('atp_member_flagged_for_review', { listing_id: l.id, name: l.name });
     }
 
-    console.log(`✅ Merge complete: ${inserted} inserted, ${updated} matched, ${deactivatedNonMembers} non-members deactivated, ${flaggedMembers} members flagged for review`);
-    return { inserted, updated, deactivatedNonMembers, flaggedMembers };
+    for (const c of emailChanges) await logEvent('atp_email_changed', c);
+
+    console.log(`✅ Merge complete: ${inserted} inserted, ${updated} matched, ${emailChanges.length} e-mails changed, ${deactivatedNonMembers} non-members deactivated, ${flaggedMembers} members flagged for review`);
+    return { inserted, updated, emailsChanged: emailChanges.length, deactivatedNonMembers, flaggedMembers };
 }
 
 // ── Notify admin + member when a supporting member's listing drops off ATP ──
