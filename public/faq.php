@@ -258,6 +258,7 @@ $faqSchema = [
             <div class="faq-a"><?= $is_en ? $f['a_en'] : $f['a_es'] ?></div>
         </div>
         <?php endforeach; ?>
+        <?php include __DIR__ . '/includes/subscribe-box.php'; ?>
     </div>
 
     <footer>

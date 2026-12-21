@@ -421,6 +421,8 @@ $ssr_stats = ssr_stats($is_en);
         <?php endif; ?>
     </section>
 
+    <?php include __DIR__ . '/includes/subscribe-box.php'; ?>
+
     <div style="text-align:center;padding:1.2rem 1rem;background:white;border-radius:10px;margin-bottom:1rem;box-shadow:0 2px 8px rgba(0,0,0,0.06);">
         <p style="font-size:0.88rem;color:#555;margin-bottom:0.6rem;"><?= $t['join_text'] ?></p>
         <a href="join.html" style="display:inline-block;padding:9px 24px;background:#005ca9;color:white;text-decoration:none;border-radius:7px;font-weight:700;font-size:0.92rem;"><?= $t['join_btn'] ?></a>
