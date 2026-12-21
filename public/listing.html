@@ -6,7 +6,14 @@
     <title>Listing Details - Trusted Panama Stays</title>
     <meta name="description" content="Find verified, trusted and publicly registered hotels, apartments, and airbnb in Panamá">
     <meta name="robots" id="robots-meta" content="noindex,follow">
-    <link rel="canonical" id="canonical-link" href="https://trustedpanamastays.com/listing.php">
+    <script>
+      (function () {
+          var p = new URLSearchParams(location.search), l = document.createElement('link');
+          l.rel = 'canonical'; l.id = 'canonical-link';
+          l.href = 'https://trustedpanamastays.com/listing.php' + location.search;
+          document.head.appendChild(l);
+      })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <link rel="icon" type="image/x-icon" href="/favicon.ico">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/quill/1.3.7/quill.snow.min.css" rel="stylesheet">

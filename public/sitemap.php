@@ -33,7 +33,7 @@ $filter = 'listings?select=' . $select
 
 $listings = supabase_get_all($filter);
 
-$blogFilter = 'blog_posts?select=slug,published_at,updated_at&status=eq.published';
+$blogFilter = 'blog_posts?select=slug,title_es,published_at,updated_at&status=eq.published';
 $blogPosts  = supabase_get_all($blogFilter);
 
 $tpsiPages  = supabase_get_all('tpsipedia_pages?select=slug_en,slug_es,updated_at&status=eq.published&order=sort_order.asc');
@@ -44,11 +44,11 @@ echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' . "\n";
 $staticPages = [
     ['loc' => '/index.php',           'priority' => '1.00'],
     ['loc' => '/index.php?lang=es',   'priority' => '1.00'],
-    ['loc' => '/about.html?lang=en',  'priority' => '0.80'],
+    ['loc' => '/about.html',          'priority' => '0.80'],
     ['loc' => '/about.html?lang=es',  'priority' => '0.80'],
     ['loc' => '/faq.php?lang=en',     'priority' => '0.80'],
     ['loc' => '/faq.php?lang=es',     'priority' => '0.80'],
-    ['loc' => '/blog.php?lang=en',    'priority' => '0.80'],
+    ['loc' => '/blog.php',            'priority' => '0.80'],
     ['loc' => '/blog.php?lang=es',    'priority' => '0.80'],
     ['loc' => '/join.html',           'priority' => '0.60'],
 ];
@@ -71,6 +71,7 @@ foreach ($blogPosts as $b) {
     $stamp   = $b['updated_at'] ?? $b['published_at'] ?? null;
     $lastmod = $stamp ? date('Y-m-d', strtotime($stamp)) : $today;
     echo "  <url><loc>{$loc}</loc><lastmod>{$lastmod}</lastmod><priority>0.70</priority></url>\n";
+    if (!empty($b['title_es'])) echo "  <url><loc>{$loc}&amp;lang=es</loc><lastmod>{$lastmod}</lastmod><priority>0.70</priority></url>\n";
 }
 
 // TPSipedia: index (EN/ES) + each question page in both languages (each language has its own slug)

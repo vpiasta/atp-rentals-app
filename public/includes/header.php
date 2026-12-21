@@ -37,9 +37,9 @@ $header_title_tag = (isset($header_title_tag) && $header_title_tag === 'div') ? 
                 <p><?= htmlspecialchars($subheading, ENT_QUOTES, 'UTF-8') ?></p>
             </div>
             <div class="header-right">
-              <a href="/about.html?lang=<?= $lang ?>" class="lang-toggle"><?= $is_en ? 'About us' : 'Quiénes somos' ?></a>
+              <a href="/about.html<?= $is_en ? '' : '?lang=es' ?>" class="lang-toggle"><?= $is_en ? 'About us' : 'Quiénes somos' ?></a>
               <a href="/faq.php?lang=<?= $lang ?>" class="lang-toggle"><?= $is_en ? 'FAQ' : 'Preguntas' ?></a>
-              <a href="/blog.php?lang=<?= $lang ?>" class="lang-toggle">Blog</a>
+              <a href="/blog.php<?= $is_en ? '' : '?lang=es' ?>" class="lang-toggle">Blog</a>
               <a href="/tpsipedia.php<?= $lang === 'es' ? '?lang=es' : '' ?>" class="lang-toggle">TPSipedia</a>
                 <a href="<?= htmlspecialchars($lang_toggle_href, ENT_QUOTES, 'UTF-8') ?>" class="lang-toggle">
                     <?php if ($is_en): ?>

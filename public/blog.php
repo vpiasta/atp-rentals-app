@@ -118,7 +118,7 @@ $posts = ssr_blog_posts($lang);
             <?php foreach ($posts as $p):
                 $title   = $p["title_$lang"]  ?? '';
                 $excerpt = $p["excerpt_$lang"] ?? '';
-                $url     = 'blog-post.php?slug=' . urlencode($p['slug']) . '&lang=' . $lang;
+                $url     = 'blog-post.php?slug=' . urlencode($p['slug']) . ($is_en ? '' : '&lang=es');
                 $dateStr = format_blog_date($p['published_at'] ?? null, $lang);
             ?>
             <article class="blog-card">
@@ -138,6 +138,8 @@ $posts = ssr_blog_posts($lang);
             <div class="no-results"><p><?= htmlspecialchars($t['no_posts'], ENT_QUOTES, 'UTF-8') ?></p></div>
         <?php endif; ?>
     </section>
+
+    <?php include __DIR__ . '/includes/subscribe-box.php'; ?>
 
     <?php include __DIR__ . '/includes/footer.php'; ?>
 </div>
