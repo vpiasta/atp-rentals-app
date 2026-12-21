@@ -176,6 +176,7 @@ $aboutUrl  = 'https://trustedpanamastays.com/tpsipedia.php?page=about' . ($is_en
         "headline" => $title,
         "description" => $metaDesc,
         "datePublished" => $published,
+        "dateModified" => $post['updated_at'] ?? $published,
         "image" => $image ?: null,
         "author" => [
             "@type" => "Person",

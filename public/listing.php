@@ -13,20 +13,7 @@ if (!$slug && !$id) {
     exit('Listing not found');
 }
 
-// ── Track page view (fire-and-forget via curl) ────────────────────────────────
-function track_event($event_type, $listing_id = null) {
-    $payload = json_encode(['event_type' => $event_type, 'listing_id' => $listing_id]);
-    $ch = curl_init('http://localhost:3000/api/track');
-    curl_setopt_array($ch, [
-        CURLOPT_POST           => true,
-        CURLOPT_POSTFIELDS     => $payload,
-        CURLOPT_HTTPHEADER     => ['Content-Type: application/json'],
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT        => 2,  // don't block page load
-    ]);
-    curl_exec($ch);
-    curl_close($ch);
-}
+// Page views are counted in the browser: see track('listing_view') near the end of this file.
 
 // ── Fetch from Supabase ───────────────────────────────────────────────────────
 function supabase_get($path) {
@@ -61,8 +48,6 @@ if (!$listing) {
     exit('Listing not found');
 }
 
-// Track this page view
-track_event('listing_view', $listing['id']);
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function h($s) { return htmlspecialchars($s ?? '', ENT_QUOTES, 'UTF-8'); }
@@ -592,6 +577,8 @@ function track(eventType) {
         body: JSON.stringify({event_type: eventType, listing_id: listingId})
     }).catch(function(){});
 }
+// Track this page view
+track('listing_view');
 // Track button clicks
 document.querySelectorAll('a.btn').forEach(function(btn) {
     var href = btn.getAttribute('href') || '';

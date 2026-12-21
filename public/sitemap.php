@@ -45,7 +45,6 @@ $staticPages = [
     ['loc' => '/index.php',           'priority' => '1.00'],
     ['loc' => '/index.php?lang=es',   'priority' => '1.00'],
     ['loc' => '/about.html',          'priority' => '0.80'],
-    ['loc' => '/about.html?lang=es',  'priority' => '0.80'],
     ['loc' => '/faq.php?lang=en',     'priority' => '0.80'],
     ['loc' => '/faq.php?lang=es',     'priority' => '0.80'],
     ['loc' => '/blog.php',            'priority' => '0.80'],
