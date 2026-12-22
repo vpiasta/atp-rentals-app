@@ -5,30 +5,88 @@ on:
     - cron: '*/10 * * * *'
   workflow_dispatch:
 
+# The site is redeployed only if three checks in a row fail. Each check is its
+# own job, so it runs on a new GitHub machine (usually with a new IP address):
+# a brief outage, or one machine that cannot reach the site, no longer causes
+# a redeploy. Checks 2 and 3 are skipped when the previous one succeeds.
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: auto-heal
+
+env:
+  HEALTH_URL: https://trustedpanamastays.com/health
 
 jobs:
-  check-and-heal:
+  check1:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ok: ${{ steps.health.outputs.ok }}
     steps:
-      - name: Check site health
-        id: health
+      - id: health
+        name: Check site health (1 of 3)
         run: |
-          if curl -sf --connect-timeout 15 --max-time 30 https://trustedpanamastays.com/health > /dev/null; then
+          if curl -sSf --connect-timeout 15 --max-time 30 -o /dev/null "$HEALTH_URL"; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
+            echo "::warning::Health check 1 failed (curl exit code $?)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
+  check2:
+    needs: check1
+    if: needs.check1.outputs.ok == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ok: ${{ steps.health.outputs.ok }}
+    steps:
+      - run: sleep 60
+      - id: health
+        name: Check site health (2 of 3)
+        run: |
+          if curl -sSf --connect-timeout 15 --max-time 30 -o /dev/null "$HEALTH_URL"; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Health check 2 failed (curl exit code $?)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  check3:
+    needs: check2
+    if: needs.check2.outputs.ok == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ok: ${{ steps.health.outputs.ok }}
+    steps:
+      - run: sleep 60
+      - id: health
+        name: Check site health (3 of 3)
+        run: |
+          if curl -sSf --connect-timeout 15 --max-time 30 -o /dev/null "$HEALTH_URL"; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Health check 3 failed (curl exit code $?)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  redeploy:
+    needs: check3
+    if: needs.check3.outputs.ok == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
       - name: Checkout repo
-        if: steps.health.outputs.ok == 'false'
         uses: actions/checkout@v4
 
       - name: Force a redeploy by pushing an empty commit
-        if: steps.health.outputs.ok == 'false'
         run: |
           git config user.name "TPS Auto-Heal"
           git config user.email "actions@users.noreply.github.com"
-          git commit --allow-empty -m "chore: auto-heal redeploy (health check failed $(date -u +%Y-%m-%dT%H:%M:%SZ))"
+          git commit --allow-empty -m "chore: auto-heal redeploy (3 health checks failed $(date -u +%Y-%m-%dT%H:%M:%SZ))"
           git push origin HEAD:main
