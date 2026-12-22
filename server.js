@@ -5727,10 +5727,13 @@ function guessBounceReason(text, email) {
     let r = 'rebote';
     if (/domain not hosted|mxin500/.test(t)) r = 'dominio ya no existe';
     else if (/nullmx|null mx|does not accept mail/.test(t)) r = 'dominio no acepta correos';
-    else if (/mailbox (is )?full|over quota|quota exceeded|insufficient storage|blocks limit exceeded|buzón lleno/.test(t)) r = 'buzón lleno (la dirección existe)';
+    else if (/group you tried to contact|grupo (con el|al) que (has )?intenta/.test(t)) r = 'grupo de correo: no existe o no acepta mensajes externos';
+    else if (/block-send-er/.test(t)) r = 'rechazado por el servidor (bloqueo)';
+    else if (/out of storage space|mailbox (is )?full|over quota|quota exceeded|insufficient storage|blocks limit exceeded|buzón lleno/.test(t)) r = 'buzón lleno (la dirección existe)';
     else if (/does not exist|doesn't exist|user unknown|unknown user|no such user|no such recipient|invalid recipient|recipient address rejected|5\.1\.1|5\.1\.10|address couldn't be found|address could not be found|couldn't be found|doesn't have a .* account|mailbox (is )?(not available|unavailable|not found|disabled)|no mailbox|account (is )?(disabled|inactive|deactivated)|no existe/.test(t)) r = 'dirección no existe';
     else if (/host or domain name not found|name service error|nxdomain|domain not found|domain (name )?does not exist|no mx|dominio no encontrado/.test(t)) r = 'dominio no encontrado';
     else if (/refused to talk|connection refused|421 downstream/.test(t)) r = 'dominio sin servidor de correo';
+    else if (/failed to connect to any candidate host|giving up after \d+ attempts|connection timed out/.test(t)) r = 'servidor de correo no responde';
     else if (/blocked|spam|blacklist|block list|policy|5\.7\.\d/.test(t)) r = 'rechazado por el servidor (bloqueo)';
     // gmail.com, hotmail.com… certainly exist: a domain-level reason there is a misread
     const dom = String(email || '').split('@')[1] || '';
@@ -5762,6 +5765,25 @@ function bounceSegment(text, email, allEmails) {
         seg += text.slice(s.i, Math.min(next ? next.i : text.length, s.i + 1500)) + '\n';
     });
     return seg.slice(0, 3000);
+}
+
+// 2026-12-21: Google Groups notices name only the group, without its domain
+// ("the group you tried to contact (comite.cpp) may not exist"). Complete each
+// name with the directory address that starts with it, so the rest of the code
+// finds it. Names that match no address, or several, go to `unresolved`.
+async function completeGroupNames(text) {
+    const RE = /((?:group|grupo)[^()]{0,120}\()([a-z0-9._%+-]+)(\))/gi;
+    const full = {}, unresolved = [];
+    for (const name of new Set([...text.matchAll(RE)].map(m => m[2].toLowerCase()))) {
+        const { data, error } = await supabaseAdmin.from('listings').select('email, email_member')
+            .or(`email.ilike.%${name}@%,email_member.ilike.%${name}@%`);
+        if (error) throw new Error(error.message);
+        const hits = new Set((data || []).flatMap(l => [...splitEmails(l.email), ...splitEmails(l.email_member)])
+            .filter(e => e.split('@')[0] === name));
+        if (hits.size === 1) full[name] = [...hits][0]; else unresolved.push(name);
+    }
+    // The address goes in front of the sentence, so bounceSegment() gives it the whole notice
+    return { unresolved, text: text.replace(RE, (m, a, name, c) => full[name.toLowerCase()] ? `${full[name.toLowerCase()]}: ${m}` : m) };
 }
 
 async function listingsForEmail(email) {
@@ -5797,7 +5819,7 @@ app.get('/api/admin/email-bounces', requireAdmin, async (req, res) => {
 // ── POST /api/admin/email-bounces {text, note} ───────────────────────────────
 app.post('/api/admin/email-bounces', requireAdmin, async (req, res) => {
     try {
-        const text = String(req.body?.text || '');
+        const { text, unresolved } = await completeGroupNames(String(req.body?.text || ''));
         const manualNote = String(req.body?.note || '').trim().slice(0, 200);
         const found = [...new Set((text.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) || []).map(normEmail))];
         const OWN = ['trustedpanamastays.com', 'aparthotel-boquete.com'];
@@ -5835,7 +5857,7 @@ app.post('/api/admin/email-bounces', requireAdmin, async (req, res) => {
             marked.push(email);
         }
         if (marked.length || updated.length) await logEvent('email_bounces_registered', { marked, updated, reasons });
-        res.json({ success: true, marked, updated, already, delayed, ignored, reasons });
+        res.json({ success: true, marked, updated, already, delayed, ignored, unresolved, reasons });
     } catch (err) {
         console.error('email-bounces:', err.message);
         res.status(500).json({ error: err.message });
