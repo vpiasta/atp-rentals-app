@@ -349,6 +349,10 @@ function postCard(p) {
         <div><label>Title (ES)</label><input id="f-title_es-${p.id}" value="${escapeAttr(p.title_es)}" oninput="markDirty(${p.id})"></div>
       </div>
       <div class="two-col">
+        <div><label>SEO title (EN) — shown in Google, max. 60 <span id="seo-cnt-en-${p.id}"></span></label><input id="f-seo_title_en-${p.id}" value="${escapeAttr(p.seo_title_en)}" placeholder="Empty = the headline is used" oninput="markDirty(${p.id});seoCount(${p.id},'en')"></div>
+        <div><label>SEO title (ES) — shown in Google, max. 60 <span id="seo-cnt-es-${p.id}"></span></label><input id="f-seo_title_es-${p.id}" value="${escapeAttr(p.seo_title_es)}" placeholder="Empty = the headline is used" oninput="markDirty(${p.id});seoCount(${p.id},'es')"></div>
+      </div>
+      <div class="two-col">
         <div><label>Excerpt (EN)</label><input id="f-excerpt_en-${p.id}" value="${escapeAttr(p.excerpt_en)}" oninput="markDirty(${p.id})"></div>
         <div><label>Excerpt (ES)</label><input id="f-excerpt_es-${p.id}" value="${escapeAttr(p.excerpt_es)}" oninput="markDirty(${p.id})"></div>
       </div>
@@ -403,18 +407,20 @@ async function translatePost(id, direction = 'en-to-es') {
     const t = data.post;
     const setIf = (fieldId, val) => { const el = document.getElementById(fieldId); if (el) el.value = val || ''; };
     if (toSpanish) {
-      postsById[id] = { ...postsById[id], title_es: t.title_es, excerpt_es: t.excerpt_es, meta_description_es: t.meta_description_es, body_es: t.body_es };
+      postsById[id] = { ...postsById[id], title_es: t.title_es, excerpt_es: t.excerpt_es, meta_description_es: t.meta_description_es, seo_title_es: t.seo_title_es, body_es: t.body_es };
       setIf(`f-title_es-${id}`, t.title_es);
       setIf(`f-excerpt_es-${id}`, t.excerpt_es);
       setIf(`f-meta_description_es-${id}`, t.meta_description_es);
+      setIf(`f-seo_title_es-${id}`, t.seo_title_es); seoCount(id, 'es');
       const qEs = quillInstances[`body_es-${id}`];
       if (qEs) setQuillHtml(qEs, t.body_es);
       showToast('Translated to Spanish');
     } else {
-      postsById[id] = { ...postsById[id], title_en: t.title_en, excerpt_en: t.excerpt_en, meta_description_en: t.meta_description_en, body_en: t.body_en };
+      postsById[id] = { ...postsById[id], title_en: t.title_en, excerpt_en: t.excerpt_en, meta_description_en: t.meta_description_en, seo_title_en: t.seo_title_en, body_en: t.body_en };
       setIf(`f-title_en-${id}`, t.title_en);
       setIf(`f-excerpt_en-${id}`, t.excerpt_en);
       setIf(`f-meta_description_en-${id}`, t.meta_description_en);
+      setIf(`f-seo_title_en-${id}`, t.seo_title_en); seoCount(id, 'en');
       const qEn = quillInstances[`body_en-${id}`];
       if (qEn) setQuillHtml(qEn, t.body_en);
       showToast('Translated to English');
@@ -423,11 +429,21 @@ async function translatePost(id, direction = 'en-to-es') {
   finally { if (btn) { btn.disabled = false; btn.style.opacity = ''; btn.style.cursor = 'pointer'; btn.innerHTML = originalHTML; } }
 }
 
+// Character counter of the SEO title fields (red above 60)
+function seoCount(id, lang) {
+  const el = document.getElementById(`f-seo_title_${lang}-${id}`), c = document.getElementById(`seo-cnt-${lang}-${id}`);
+  if (!el || !c) return;
+  const n = el.value.trim().length;
+  c.textContent = `(${n})`;
+  c.style.color = n > 60 ? '#cc3333' : '';
+}
+
 function togglePostEdit(id) {
   const form = document.getElementById('edit-' + id);
   const opening = !form.classList.contains('open');
   form.classList.toggle('open');
   if (opening) {
+    seoCount(id, 'en'); seoCount(id, 'es');
     // Defer to next tick so the container has real dimensions before Quill measures it
     setTimeout(() => ensureQuillEditors(postsById[id]), 0);
   }
@@ -440,7 +456,7 @@ let autosaveTimers = {};
 const AUTOSAVE_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
 
 function collectFormPayload(id) {
-  const fields = ['title_en','title_es','excerpt_en','excerpt_es','meta_description_en','meta_description_es','category','slug','featured_image_url'];
+  const fields = ['title_en','title_es','excerpt_en','excerpt_es','meta_description_en','meta_description_es','seo_title_en','seo_title_es','category','slug','featured_image_url'];
   const payload = {};
   fields.forEach(f => {
     const el = document.getElementById(`f-${f}-${id}`);
@@ -543,11 +559,12 @@ function ensureQuillEditors(p) {
   });
 
   if (useLocal && localPayload) {
-    ['title_en','title_es','excerpt_en','excerpt_es','meta_description_en','meta_description_es','category','slug','featured_image_url'].forEach(f => {
+    ['title_en','title_es','excerpt_en','excerpt_es','meta_description_en','meta_description_es','seo_title_en','seo_title_es','category','slug','featured_image_url'].forEach(f => {
       if (localPayload[f] === undefined) return;
       const el = document.getElementById(`f-${f}-${p.id}`);
       if (el) el.value = localPayload[f];
     });
+    seoCount(p.id, 'en'); seoCount(p.id, 'es');
     markDirty(p.id); // keep it flagged as unsaved since we just loaded a draft, not the server version
   }
 }

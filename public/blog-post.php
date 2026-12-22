@@ -96,6 +96,9 @@ foreach ($comments as $c) {
 $replyTo    = $_GET['reply_to']    ?? '';
 $replyToken = $_GET['reply_token'] ?? '';
 $title     = $post ? ($post["title_$lang"] ?? '')            : ($is_en ? 'Post not found' : 'Publicación no encontrada');
+// <title> for search results: the short SEO title if there is one, otherwise the headline
+$seoTitle  = $post ? trim((string)($post["seo_title_$lang"] ?? '')) : '';
+$pageTitle = $seoTitle !== '' ? $seoTitle : $title . ' - Trusted Panama Stays';
 $excerpt   = $post ? ($post["excerpt_$lang"] ?? '')           : '';
 $metaDesc  = $post ? ($post["meta_description_$lang"] ?? $excerpt) : ($is_en ? 'This blog post could not be found.' : 'No se encontró esta publicación.');
 $bodyHtml  = $post ? ($post["body_$lang"] ?? '')               : '';
@@ -113,7 +116,7 @@ $aboutUrl  = 'https://trustedpanamastays.com/tpsipedia.php?page=about' . ($is_en
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title><?= htmlspecialchars($title, ENT_QUOTES, 'UTF-8') ?> - Trusted Panama Stays</title>
+    <title><?= htmlspecialchars($pageTitle, ENT_QUOTES, 'UTF-8') ?></title>
     <meta name="description" content="<?= htmlspecialchars($metaDesc, ENT_QUOTES, 'UTF-8') ?>">
     <link rel="canonical" href="<?= htmlspecialchars($canonical, ENT_QUOTES, 'UTF-8') ?>">
     <?php if ($post && !$isPreview): ?>

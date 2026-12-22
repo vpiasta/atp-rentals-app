@@ -8789,7 +8789,8 @@ app.post('/api/admin/blog/new', requireAdmin, async (req, res) => {
 // ── POST /api/admin/blog/:id/edit — admin edits a draft before approving ──────
 app.post('/api/admin/blog/:id/edit', requireAdmin, async (req, res) => {
     const { title_en, title_es, excerpt_en, excerpt_es, body_en, body_es,
-            meta_description_en, meta_description_es, featured_image_url, category, slug } = req.body;
+            meta_description_en, meta_description_es, seo_title_en, seo_title_es,
+            featured_image_url, category, slug } = req.body;
     const updates = { updated_at: new Date().toISOString() };
     if (title_en !== undefined) updates.title_en = title_en;
     if (title_es !== undefined) updates.title_es = title_es;
@@ -8799,6 +8800,9 @@ app.post('/api/admin/blog/:id/edit', requireAdmin, async (req, res) => {
     if (body_es !== undefined) updates.body_es = body_es;
     if (meta_description_en !== undefined) updates.meta_description_en = meta_description_en;
     if (meta_description_es !== undefined) updates.meta_description_es = meta_description_es;
+    // Short page title for search results; empty = blog-post.php uses the headline
+    if (seo_title_en !== undefined) updates.seo_title_en = String(seo_title_en || '').trim() || null;
+    if (seo_title_es !== undefined) updates.seo_title_es = String(seo_title_es || '').trim() || null;
     if (featured_image_url !== undefined) updates.featured_image_url = featured_image_url;
     if (category !== undefined) updates.category = category;
     if (slug !== undefined) updates.slug = slug;
@@ -9112,10 +9116,11 @@ When finished, call the save_blog_post tool with the completed draft${checkDupli
                     title_en: { type: 'string' },
                     excerpt_en: { type: 'string', description: 'One sentence, under 25 words' },
                     meta_description_en: { type: 'string', description: 'Under 155 characters' },
+                    seo_title_en: { type: 'string', description: 'Page title for Google: at most 60 characters, main search words first, no series numbering, no site name. Do not just cut the title short.' },
                     body_en: { type: 'string', description: 'HTML: h2/h3/p/ul/ol only, never h1' },
                     category: { type: 'string', description: 'One or two words, e.g. Legal Compliance, Travel Guide, Area Guide' }
                 },
-                required: ['slug', 'title_en', 'excerpt_en', 'meta_description_en', 'body_en']
+                required: ['slug', 'title_en', 'excerpt_en', 'meta_description_en', 'seo_title_en', 'body_en']
             }
         };
         const DUPLICATE_TOOL = {
@@ -9192,6 +9197,7 @@ When finished, call the save_blog_post tool with the completed draft${checkDupli
             title_en: draft.title_en,
             excerpt_en: draft.excerpt_en,
             meta_description_en: draft.meta_description_en,
+            seo_title_en: draft.seo_title_en || null,
             body_en: draft.body_en,
             category: draft.category || null,
             status: 'pending_review',
@@ -9333,10 +9339,11 @@ Call the plan_blog_series tool with the full plan.`;
                 slug: { type: 'string', description: 'URL-friendly slug in English' },
                 excerpt_en: { type: 'string', description: 'One sentence, under 25 words' },
                 meta_description_en: { type: 'string', description: 'Under 155 characters' },
+                seo_title_en: { type: 'string', description: 'Page title for Google: at most 60 characters, main search words first, no series numbering, no site name. Do not just cut the title short.' },
                 body_en: { type: 'string', description: 'HTML: h2/h3/p/ul/ol only, never h1' },
                 category: { type: 'string', description: 'Same category label for every chapter in this series' }
             },
-            required: ['slug', 'excerpt_en', 'meta_description_en', 'body_en']
+            required: ['slug', 'excerpt_en', 'meta_description_en', 'seo_title_en', 'body_en']
         }
     };
 
@@ -9404,6 +9411,7 @@ Call the save_blog_chapter tool with this chapter.`;
             title_en: ch.title_en,
             excerpt_en: draft.excerpt_en,
             meta_description_en: draft.meta_description_en,
+            seo_title_en: draft.seo_title_en || null,
             body_en: draft.body_en,
             category: draft.category || null,
             status: 'pending_review',
@@ -9440,8 +9448,8 @@ app.post('/api/admin/blog/:id/translate', requireAdmin, async (req, res) => {
     const direction = req.query.direction === 'es-to-en' ? 'es-to-en' : 'en-to-es';
     const toSpanish = direction === 'en-to-es';
     const sourceCols = toSpanish
-        ? 'title_en, excerpt_en, meta_description_en, body_en'
-        : 'title_es, excerpt_es, meta_description_es, body_es';
+        ? 'title_en, excerpt_en, meta_description_en, seo_title_en, body_en'
+        : 'title_es, excerpt_es, meta_description_es, seo_title_es, body_es';
 
     const { data: post, error: fetchErr } = await supabaseAdmin.from('blog_posts')
         .select(sourceCols)
@@ -9452,6 +9460,7 @@ app.post('/api/admin/blog/:id/translate', requireAdmin, async (req, res) => {
     const srcTitle = toSpanish ? post.title_en : post.title_es;
     const srcExcerpt = toSpanish ? post.excerpt_en : post.excerpt_es;
     const srcMeta = toSpanish ? post.meta_description_en : post.meta_description_es;
+    const srcSeo = (toSpanish ? post.seo_title_en : post.seo_title_es) || srcTitle;
     const srcBody = toSpanish ? post.body_en : post.body_es;
     if (!srcTitle || !srcBody) {
         return res.status(400).json({ error: `${toSpanish ? 'English' : 'Spanish'} version is incomplete — nothing to translate` });
@@ -9466,9 +9475,10 @@ app.post('/api/admin/blog/:id/translate', requireAdmin, async (req, res) => {
                 title: { type: 'string' },
                 excerpt: { type: 'string' },
                 meta_description: { type: 'string' },
+                seo_title: { type: 'string', description: 'Page title for Google in the target language: at most 60 characters, main search words first, no series numbering, no site name. Shorten rather than translate word for word.' },
                 body: { type: 'string', description: 'Same HTML structure/tags as the source body, translated' }
             },
-            required: ['title', 'excerpt', 'meta_description', 'body']
+            required: ['title', 'excerpt', 'meta_description', 'seo_title', 'body']
         }
     };
     const linkInstruction = toSpanish
@@ -9481,6 +9491,7 @@ Do not include any quotation marks, delimiters, or labels in your translated out
 TITLE: ${srcTitle}
 EXCERPT: ${srcExcerpt}
 META DESCRIPTION: ${srcMeta}
+SEO TITLE (max. 60 characters in your output): ${srcSeo}
 BODY (translate only the content between the markers — do not include the markers themselves in your output):
 ===BODY_START===
 ${srcBody}
@@ -9547,8 +9558,8 @@ Call the save_translation tool with the translated fields.`;
     t.body = String(t.body || '').replace(/>\s*\n\s*</g, '><').trim();
 
     const updates = toSpanish
-        ? { title_es: t.title, excerpt_es: t.excerpt, meta_description_es: t.meta_description, body_es: t.body }
-        : { title_en: t.title, excerpt_en: t.excerpt, meta_description_en: t.meta_description, body_en: t.body };
+        ? { title_es: t.title, excerpt_es: t.excerpt, meta_description_es: t.meta_description, seo_title_es: t.seo_title || null, body_es: t.body }
+        : { title_en: t.title, excerpt_en: t.excerpt, meta_description_en: t.meta_description, seo_title_en: t.seo_title || null, body_en: t.body };
 
     const { data: updated, error: updateErr } = await supabaseAdmin.from('blog_posts').update(updates)
         .eq('id', req.params.id).select().single();
