@@ -9055,7 +9055,27 @@ const BLOG_TOPIC_IDEAS = [
 // a random topic is skipped, and the next candidate is tried — up to
 // BLOG_DRAFT_MAX_ATTEMPTS. Returns { draft, skipped } — draft is null when
 // every candidate turned out to be a duplicate.
+// 2026-12-28: TOPIC MEMORY. The 8 list topics were picked at random with no
+// memory, so once most had been written, all 3 attempts could land on topics
+// that already exist (cron of Dec 28 failed that way, 3 wasted API calls).
+// Now a topic that produced a draft or was reported as a duplicate is stored
+// in settings key 'blog_topics_done' and never picked again. When no list
+// topic is left, the model chooses a fresh subject itself that no existing
+// post covers (mode 'fresh'), still with the duplicate check.
 const BLOG_DRAFT_MAX_ATTEMPTS = 3;
+
+async function loadDoneBlogTopics() {
+    const { data } = await supabaseAdmin.from('settings').select('value').eq('key', 'blog_topics_done').maybeSingle();
+    try { const arr = JSON.parse(data?.value || '[]'); return new Set(Array.isArray(arr) ? arr : []); }
+    catch (e) { return new Set(); }
+}
+
+async function markBlogTopicDone(topic) {
+    const done = await loadDoneBlogTopics();
+    if (done.has(topic)) return;
+    done.add(topic);
+    await supabaseAdmin.from('settings').upsert({ key: 'blog_topics_done', value: JSON.stringify([...done]), updated_at: new Date().toISOString() }, { onConflict: 'key' });
+}
 
 async function generateBlogDraft(seedText) {
     const explicitSeed = !!(seedText && seedText.trim());
@@ -9080,6 +9100,8 @@ async function generateBlogDraft(seedText) {
     const skipped = [];
     const triedTopics = new Set();
     const triedMaterialIds = [];
+    const doneTopics = explicitSeed ? new Set() : await loadDoneBlogTopics();
+    let freshTried = false;
 
     for (let attempt = 1; attempt <= (explicitSeed ? 1 : BLOG_DRAFT_MAX_ATTEMPTS); attempt++) {
         // ── Pick this attempt's candidate ──
@@ -9102,17 +9124,26 @@ async function generateBlogDraft(seedText) {
                 materialUsed = material;
                 triedMaterialIds.push(material.id);
             } else {
-                const remaining = BLOG_TOPIC_IDEAS.filter(t => !triedTopics.has(t));
-                if (!remaining.length) break;
-                mode = 'topic';
-                candidateText = remaining[Math.floor(Math.random() * remaining.length)];
-                triedTopics.add(candidateText);
+                const remaining = BLOG_TOPIC_IDEAS.filter(t => !triedTopics.has(t) && !doneTopics.has(t));
+                if (remaining.length) {
+                    mode = 'topic';
+                    candidateText = remaining[Math.floor(Math.random() * remaining.length)];
+                    triedTopics.add(candidateText);
+                } else if (!freshTried) {
+                    mode = 'fresh';
+                    candidateText = '(subject chosen by the AI)';
+                    freshTried = true;
+                } else {
+                    break;
+                }
             }
         }
 
         const checkDuplicates = !explicitSeed && !!existingBlock;
         const prompt = `You are writing a blog post for Trusted Panama Stays, a directory of legally ATP/MiCI-registered short-term rentals in Panama (trustedpanamastays.com). The audience is international tourists researching where to stay in Panama, plus Panama property owners considering registering their rental legally.
-${knowledgeBlock ? `REFERENCE MATERIAL — verified, owner-provided knowledge about Panama's actual laws and regulations. Ground every legal or factual claim in this material. Do NOT state specific legal requirements, law numbers, deadlines, fees, or procedures unless explicitly supported below — if something legal isn't covered here, omit it or phrase it generally (e.g. "consult a lawyer for current requirements") rather than inventing specifics:\n\n"""${knowledgeBlock}"""\n\n` : ''}${existingBlock ? `POSTS THAT ALREADY EXIST ON THE BLOG (published or awaiting review):\n${existingBlock}\n\n` : ''}${mode !== 'topic'
+${knowledgeBlock ? `REFERENCE MATERIAL — verified, owner-provided knowledge about Panama's actual laws and regulations. Ground every legal or factual claim in this material. Do NOT state specific legal requirements, law numbers, deadlines, fees, or procedures unless explicitly supported below — if something legal isn't covered here, omit it or phrase it generally (e.g. "consult a lawyer for current requirements") rather than inventing specifics:\n\n"""${knowledgeBlock}"""\n\n` : ''}${existingBlock ? `POSTS THAT ALREADY EXIST ON THE BLOG (published or awaiting review):\n${existingBlock}\n\n` : ''}${mode === 'fresh'
+    ? `Choose a NEW subject yourself that none of the existing posts listed above covers, and write an original blog post on it. Pick something genuinely useful to this audience: e.g. a specific Panama region or town and what to know before staying there, practical travel tips (transport, money, safety, weather, health insurance), what guests can expect from a legal rental, or practical guidance for owners on running a legal rental. Avoid legal specifics not supported by the reference material.`
+    : mode !== 'topic'
     ? `Turn the following rough notes/concept explanation into a polished, well-structured blog post. Preserve the author's intent and any factual specifics — do not invent facts they didn't provide:\n\n"""${candidateText}"""`
     : `Write an original blog post on this topic: "${candidateText}"`}
 ${checkDuplicates ? `
@@ -9194,10 +9225,11 @@ When finished, call the save_blog_post tool with the completed draft${checkDupli
             const skip = {
                 mode,
                 material_id: materialUsed?.id || null,
-                topic: mode === 'topic' ? candidateText : null,
+                topic: mode === 'topic' ? candidateText : (mode === 'fresh' ? 'AI-chosen subject' : null),
                 duplicate_of: dupExists ? dupId : null,
                 reason: dupBlock.input.reason || ''
             };
+            if (mode === 'topic') await markBlogTopicDone(candidateText);
             skipped.push(skip);
             await logEvent('blog_draft_skipped_duplicate', skip);
             continue;
@@ -9231,6 +9263,7 @@ When finished, call the save_blog_post tool with the completed draft${checkDupli
                 .update({ used: true, used_in_post_id: inserted.id })
                 .eq('id', materialUsed.id);
         }
+        if (mode === 'topic') await markBlogTopicDone(candidateText);
         await logEvent('blog_draft_generated', {
             id: inserted.id, mode,
             topic: mode === 'topic' ? candidateText : null,
@@ -9249,8 +9282,10 @@ When finished, call the save_blog_post tool with the completed draft${checkDupli
 // Called from the admin panel ("Generate topic idea" or "Generate from my notes")
 // AND from the weekly GitHub Actions cron (shared secret, same pattern as /api/reload-pdf).
 // When every candidate turned out to duplicate an existing post, no draft is
-// created and a 409 with a readable explanation is returned (the admin panel
-// shows it as the error text; the cron ignores the response body).
+// created. The admin panel gets a 409 with a readable explanation (shown as
+// the error text). The weekly cron gets a 200 with draft:null and the
+// explanation, so "nothing new to write this week" no longer fails the
+// GitHub job and sends a failure email (2026-12-28).
 app.post('/api/admin/blog/generate-draft', async (req, res) => {
     const bearer = req.headers['authorization']?.replace('Bearer ', '');
     let isAdminToken = false;
@@ -9264,7 +9299,9 @@ app.post('/api/admin/blog/generate-draft', async (req, res) => {
         const { draft, skipped } = await generateBlogDraft(req.body?.seed_text || null);
         if (!draft) {
             const detail = skipped.map(s => `${s.material_id ? 'Material #' + s.material_id : 'Topic "' + s.topic + '"'} duplicates post #${s.duplicate_of ?? '?'}`).join('; ');
-            return res.status(409).json({ error: 'No draft created — every candidate topic duplicated an existing post. ' + detail, skipped });
+            const msg = 'No draft created — every candidate topic duplicated an existing post. ' + detail;
+            if (!isAdminToken) return res.json({ success: true, draft: null, note: msg, skipped });
+            return res.status(409).json({ error: msg, skipped });
         }
         res.json({ success: true, draft, skipped });
     } catch (err) {
