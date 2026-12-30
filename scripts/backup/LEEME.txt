@@ -1,0 +1,29 @@
+﻿COPIA DE SEGURIDAD DE TRUSTEDPANAMASTAYS.COM
+
+Se hace sola cada lunes a las 10:00 (o al encender el equipo, si estaba apagado).
+No hay que hacer nada. Si falla, aparece un aviso en la pantalla.
+
+QUÉ HAY EN ESTA CARPETA
+  ESTADO.txt      Fecha y contenido de la última copia correcta.
+  base-de-datos   Un ZIP por semana con todas las tablas. Se guardan las 12
+                  últimas copias y una por mes durante un año.
+  archivos        Fotos y documentos de los miembros. Nunca se borra nada aquí,
+                  aunque se borre en la página web.
+
+IMPORTANTE: contiene cédulas, contactos y datos de pagos. No compartir esta carpeta.
+
+PARA RECUPERAR ALGO
+  Un registro borrado por error: abrir Claude, adjuntar el ZIP de una fecha
+  anterior al error y explicar qué falta.
+
+  Todo (si se perdiera Supabase): crear un proyecto nuevo y vacío en Supabase y
+  ejecutar, en este orden, los archivos que están dentro del ZIP:
+     1_estructura.sql
+     2_datos.sql
+     3_reglas_e_indices.sql
+  Los archivos son grandes: ejecutarlos con psql, no en el editor web.
+  Luego subir el contenido de "archivos" a los buckets listing-photos (público)
+  y member-documents (privado), y cambiar en Hostinger SUPABASE_URL,
+  SUPABASE_ANON_KEY y SUPABASE_SERVICE_KEY. Las direcciones de las fotos
+  guardadas en la base de datos también contienen la dirección antigua de
+  Supabase y hay que reemplazarla. Claude puede hacer estos pasos contigo.
