@@ -4838,6 +4838,21 @@ app.get('/api/admin/daily-pending-check', async (req, res) => {
             });
         }
 
+        // Blog drafts waiting for review (added 2026-12-28 — the weekly AI
+        // draft lands silently as pending_review, so drafts piled up unseen).
+        const { data: pendingPosts } = await supabaseAdmin
+            .from('blog_posts')
+            .select('id, title_en, title_es, created_at')
+            .eq('status', 'pending_review')
+            .order('created_at', { ascending: true });
+        if (pendingPosts?.length) {
+            const list = pendingPosts.slice(0, 6).map(p => `#${p.id} ${p.title_es || p.title_en || '(sin título)'}`).join('; ');
+            items.push({
+                label: `📝 ${pendingPosts.length} borrador(es) de blog esperando revisión: ${list}${pendingPosts.length > 6 ? '…' : ''} — <a href="https://trustedpanamastays.com/admin-blog.html">Abrir Blog Admin</a>`,
+                since: pendingPosts[0].created_at
+            });
+        }
+
         if (!items.length) {
             return res.json({ success: true, sent: false, reason: 'nothing pending' });
         }
@@ -9240,6 +9255,30 @@ When finished, call the save_blog_post tool with the completed draft${checkDupli
             throw new Error('Claude did not return the expected draft. stop_reason=' + response.data.stop_reason + ' — ' + JSON.stringify(blocks).slice(0, 400));
         }
         const draft = toolBlock.input;
+
+        // ── Safety net (2026-12-28): the model's own duplicate check missed once
+        // (#37 got the exact title of pending #35). Same title as an existing
+        // post → treat as a duplicate without saving.
+        const normTitle = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+        const sameTitle = !explicitSeed && existingPosts?.find(p => normTitle(p.title_en) && normTitle(p.title_en) === normTitle(draft.title_en));
+        if (sameTitle) {
+            if (materialUsed) {
+                await supabaseAdmin.from('blog_source_material')
+                    .update({ used: true, used_in_post_id: sameTitle.id })
+                    .eq('id', materialUsed.id);
+            }
+            if (mode === 'topic') await markBlogTopicDone(candidateText);
+            const skip = {
+                mode,
+                material_id: materialUsed?.id || null,
+                topic: mode === 'topic' ? candidateText : (mode === 'fresh' ? 'AI-chosen subject' : null),
+                duplicate_of: sameTitle.id,
+                reason: 'Same title as existing post #' + sameTitle.id + ' (caught by the title check).'
+            };
+            skipped.push(skip);
+            await logEvent('blog_draft_skipped_duplicate', skip);
+            continue;
+        }
 
         const baseSlug = (draft.slug || draft.title_en).toLowerCase()
             .normalize('NFD').replace(/[̀-ͯ]/g, '')
