@@ -755,13 +755,16 @@
                         Cuando Outlook reciba un aviso de "no entregado", copie el aviso completo (o solo la dirección) y péguelo aquí.
                         Esas direcciones ya no recibirán ninguna campaña ni invitación. Solo se registran direcciones que están en el directorio
                         (la de info@, mailer-daemon, etc. se ignoran solas). La lista sirve también para informar a la ATP.
+                        Si el hospedaje tiene WhatsApp, se agrega solo un mensaje a la <strong>Cola de WhatsApp</strong>, con el texto que corresponde al motivo del rebote.
                     </p>
                     <textarea id="bounce-text" rows="4" placeholder="Pegue aquí el aviso de rebote o las direcciones" style="width:100%;padding:6px 8px;background:#2c3e50;border:1px solid #555;border-radius:5px;color:white;font-size:0.82rem;box-sizing:border-box;"></textarea>
                     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:0.5rem;">
                         <input id="bounce-note" type="text" placeholder="Motivo (opcional — se detecta solo)" style="flex:1;min-width:200px;padding:5px 8px;background:#2c3e50;border:1px solid #555;border-radius:5px;color:white;">
                         <button onclick="registerBounces()" class="action-btn" style="background:#7a3030;color:white;">📭 Registrar rebote</button>
                         <button onclick="copyBouncesForAtp()" class="action-btn edit">📋 Copiar lista para la ATP</button>
+                        <button onclick="toggleBounceWaTexts()" class="action-btn edit">✏️ Textos de WhatsApp</button>
                     </div>
+                    <div id="bounce-wa-texts" style="display:none;margin-top:0.7rem;border-top:1px solid #7a3030;padding-top:0.6rem;"></div>
                     <div id="bounce-result" style="margin-top:0.5rem;font-size:0.82rem;"></div>
                     <div id="bounce-list" style="max-height:260px;overflow-y:auto;margin-top:0.5rem;font-size:0.8rem;"></div>
                 </div>
@@ -1506,7 +1509,7 @@ async function setWaLang(lang) {
     const listingUrl = m.slug
         ? `https://trustedpanamastays.com/listing.html?slug=${m.slug}&lang=${lang}`
         : `https://trustedpanamastays.com/listing.html?id=${m.id}&lang=${lang}`;
-    const msgEn = `Hello! Your property *${m.name}* is listed on *Trusted Panama Stays*, the official directory of ATP-registered accommodations in Panama.\n\nWith a free 30-day trial membership you can add photos, a full description and booking links to your profile.\n\nMore info: https://trustedpanamastays.com/about.html\n\nView your current listing: ${listingUrl}\n\nInterested? We're happy to help you set up your profile.`;
+    const msgEn = `Hello! Your property *${m.name}* is listed on *Trusted Panama Stays*, the directory of ATP-registered accommodations in Panama.\n\nWith a free 30-day trial membership you can add photos, a full description and booking links to your profile.\n\nMore info: https://trustedpanamastays.com/about.html\n\nView your current listing: ${listingUrl}\n\nInterested? We're happy to help you set up your profile.`;
 
     let msg;
     if (lang === 'es') {
@@ -4824,7 +4827,15 @@ async function registerBounces() {
         if (!d.marked.length && !d.already.length && !(d.updated || []).length && !(d.delayed || []).length) parts.push('<span style="color:#ff7070;">No se encontró ninguna dirección del directorio en el texto.</span>');
         if ((d.unresolved || []).length) parts.push(`<span style="color:#ff7070;">⚠️ Grupo(s) sin dirección completa, NO registrado(s): ${d.unresolved.map(_bEsc).join(', ')}. Pegue la dirección completa (nombre@dominio).</span>`);
         if (d.ignored.length) parts.push(`<span style="color:#888;">Ignoradas (no están en el directorio): ${d.ignored.map(_bEsc).join(', ')}</span>`);
+        const wa = Object.entries(d.whatsapp || {});
+        const queued = wa.filter(([, w]) => w.result === 'queued').map(([e]) => _bEsc(e));
+        const refreshed = wa.filter(([, w]) => w.result === 'updated').map(([e]) => _bEsc(e));
+        const noWa = wa.filter(([, w]) => w.result === 'skipped').map(([e, w]) => `${_bEsc(e)} (${_bEsc(w.why)})`);
+        if (queued.length)    parts.push(`<span style="color:#25D366;">📱 Mensaje agregado a la cola de WhatsApp: ${queued.join(', ')}</span>`);
+        if (refreshed.length) parts.push(`<span style="color:#25D366;">📱 Mensaje en cola actualizado: ${refreshed.join(', ')}</span>`);
+        if (noWa.length)      parts.push(`<span style="color:#aaa;">📱 Sin mensaje de WhatsApp: ${noWa.join(', ')}</span>`);
         out.innerHTML = parts.join('<br>');
+        if (queued.length || refreshed.length) loadWaQueue();
         // Empty the box whenever an address was recognised — also if it was already registered
         if (d.marked.length || d.already.length || (d.updated || []).length || (d.delayed || []).length) { document.getElementById('bounce-text').value = ''; document.getElementById('bounce-note').value = ''; }
         loadBounces();
@@ -4839,7 +4850,52 @@ async function removeBounce(email) {
         const d = await res.json();
         if (!d.success) throw new Error(d.error || 'Error');
         loadBounces();
+        loadWaQueue();
     } catch (e) { document.getElementById('bounce-result').innerHTML = '<span style="color:#ff7070;">Error: ' + e.message + '</span>'; }
+}
+
+// ── Editable WhatsApp texts for bounces (2027-01-01) ─────────────────────────
+const BOUNCE_WA_LABELS = {
+    general: 'Mensaje general — {motivo} y {prueba} se reemplazan con los textos de abajo',
+    prueba: 'Oferta de prueba — {prueba} (se omite si el hospedaje ya tuvo una)',
+    cuenta: 'Motivo: la cuenta no existe',
+    lleno: 'Motivo: buzón lleno',
+    lista: 'Motivo: lista de correo (only subscribers may post)',
+    grupo: 'Motivo: grupo de correo',
+    dominio: 'Motivo: el dominio no existe',
+    sinservidor: 'Motivo: el dominio no recibe correos',
+    noresponde: 'Motivo: el servidor no responde',
+    bloqueo: 'Motivo: rechazado por el servidor',
+    otro: 'Motivo: otro o desconocido'
+};
+
+async function toggleBounceWaTexts() {
+    const box = document.getElementById('bounce-wa-texts');
+    if (box.style.display !== 'none') { box.style.display = 'none'; return; }
+    box.style.display = 'block';
+    box.innerHTML = '<span style="color:#FFD700;">Cargando...</span>';
+    try {
+        const res = await adminFetch('/api/admin/bounce-wa-texts');
+        const d = await res.json();
+        if (!d.success) throw new Error(d.error || 'Error');
+        box.innerHTML = `<p style="font-size:0.78rem;color:#ccc;">Puede usar {nombre}, {correo}, {dominio} e {id}. Si deja un campo vacío, vuelve el texto original. Los cambios valen para los rebotes que registre después.</p>`
+            + Object.keys(BOUNCE_WA_LABELS).map(k => `<label style="display:block;font-size:0.78rem;color:#ff9b9b;margin-top:0.5rem;">${BOUNCE_WA_LABELS[k]}</label>
+                <textarea data-bwa="${k}" rows="${k === 'general' ? 12 : 4}" style="width:100%;padding:6px 8px;background:#2c3e50;border:1px solid #555;border-radius:5px;color:white;font-size:0.82rem;box-sizing:border-box;">${_bEsc(d.texts[k] || '')}</textarea>`).join('')
+            + `<button onclick="saveBounceWaTexts()" class="action-btn" style="background:#1a5c1a;color:white;margin-top:0.6rem;">💾 Guardar textos</button>
+               <span id="bounce-wa-saved" style="font-size:0.82rem;margin-left:8px;"></span>`;
+    } catch (e) { box.innerHTML = '<span style="color:#ff7070;">Error: ' + _bEsc(e.message) + '</span>'; }
+}
+
+async function saveBounceWaTexts() {
+    const out = document.getElementById('bounce-wa-saved');
+    const texts = {};
+    document.querySelectorAll('#bounce-wa-texts [data-bwa]').forEach(t => { texts[t.dataset.bwa] = t.value; });
+    try {
+        const res = await adminFetch('/api/admin/bounce-wa-texts', { method: 'POST', body: JSON.stringify({ texts }) });
+        const d = await res.json();
+        if (!d.success) throw new Error(d.error || 'Error');
+        out.innerHTML = '<span style="color:#adf5ad;">✅ Guardado</span>';
+    } catch (e) { out.innerHTML = '<span style="color:#ff7070;">Error: ' + _bEsc(e.message) + '</span>'; }
 }
 
 async function copyBouncesForAtp() {

@@ -2394,7 +2394,7 @@ app.post('/api/admin/mark-whatsapp-invalid', requireAdmin, async (req, res) => {
 // ── Editable WhatsApp campaign message (Spanish) — stored in the settings ────
 // table instead of hardcoded, so wording can change without a code deploy.
 // {name} and {url} are replaced with the listing's name and its listing page link.
-const WA_TEMPLATE_DEFAULT = `Hola! Su hospedaje *{name}* aparece en *Trusted Panama Stays*, el directorio oficial de hospedajes registrados ante la ATP en Panamá.\n\nCon una membresía de prueba (30 días gratis) puede agregar fotos, descripción completa y enlaces de reserva a su perfil.\n\nMás información: https://trustedpanamastays.com/about.html?lang=es\n\nVer su listado actual: {url}\n\n¿Le interesa? Con gusto le ayudamos a configurar su perfil.`;
+const WA_TEMPLATE_DEFAULT = `Hola! Su hospedaje *{name}* aparece en *Trusted Panama Stays*, el directorio de hospedajes registrados ante la ATP en Panamá.\n\nCon una membresía de prueba (30 días gratis) puede agregar fotos, descripción completa y enlaces de reserva a su perfil.\n\nMás información: https://trustedpanamastays.com/about.html?lang=es\n\nVer su listado actual: {url}\n\n¿Le interesa? Con gusto le ayudamos a configurar su perfil.`;
 
 app.get('/api/admin/wa-template', requireAdmin, async (req, res) => {
     const { data } = await supabaseAdmin.from('settings').select('value').eq('key', 'wa_campaign_template_es').maybeSingle();
@@ -5738,14 +5738,15 @@ app.get('/api/admin/consent-emails', requireAdmin, async (req, res) => {
 const BIG_MAIL_PROVIDERS = ['gmail.com', 'googlemail.com', 'hotmail.com', 'hotmail.es', 'outlook.com', 'live.com', 'msn.com',
                             'yahoo.com', 'yahoo.es', 'ymail.com', 'icloud.com', 'me.com', 'aol.com'];
 function guessBounceReason(text, email) {
-    const t = String(text || '').toLowerCase();
+    const t = String(text || '').toLowerCase().replace(/\s+/g, ' ');   // notices wrap lines mid-sentence
     let r = 'rebote';
     if (/domain not hosted|mxin500/.test(t)) r = 'dominio ya no existe';
     else if (/nullmx|null mx|does not accept mail/.test(t)) r = 'dominio no acepta correos';
-    else if (/group you tried to contact|grupo (con el|al) que (has )?intenta/.test(t)) r = 'grupo de correo: no existe o no acepta mensajes externos';
+    else if (/only subscribers may post|only (list )?(members|subscribers) (may|can) (post|send)/.test(t)) r = 'lista de correo: solo acepta mensajes de suscriptores';
+    else if (/group you tried to contact|grupo (con el|al) que (has )?intenta|solo acepta mensajes de las personas de su organización|only accepts messages from people in its organization/.test(t)) r = 'grupo de correo: no existe o no acepta mensajes externos';
     else if (/block-send-er/.test(t)) r = 'rechazado por el servidor (bloqueo)';
-    else if (/out of storage space|mailbox (is )?full|over quota|quota exceeded|insufficient storage|blocks limit exceeded|buzón lleno/.test(t)) r = 'buzón lleno (la dirección existe)';
-    else if (/does not exist|doesn't exist|user unknown|unknown user|no such user|no such recipient|invalid recipient|recipient address rejected|5\.1\.1|5\.1\.10|address couldn't be found|address could not be found|couldn't be found|doesn't have a .* account|mailbox (is )?(not available|unavailable|not found|disabled)|no mailbox|account (is )?(disabled|inactive|deactivated)|no existe/.test(t)) r = 'dirección no existe';
+    else if (/out of storage space|mailbox (is )?full|over quota|quota exceeded|insufficient storage|blocks limit exceeded|buzón lleno|buzón[^.]{0,60}está lleno/.test(t)) r = 'buzón lleno (la dirección existe)';
+    else if (/does not exist|doesn't exist|user unknown|unknown user|no such user|no such recipient|invalid recipient|recipient address rejected|5\.1\.1|5\.1\.10|address couldn't be found|address could not be found|couldn't be found|doesn't have a [^.]{0,60} account|mailbox (is )?(not available|unavailable|not found|disabled)|no mailbox|account (is )?(disabled|inactive|deactivated)|no existe/.test(t)) r = 'dirección no existe';
     else if (/host or domain name not found|name service error|nxdomain|domain not found|domain (name )?does not exist|no mx|dominio no encontrado/.test(t)) r = 'dominio no encontrado';
     else if (/refused to talk|connection refused|421 downstream/.test(t)) r = 'dominio sin servidor de correo';
     else if (/failed to connect to any candidate host|giving up after \d+ attempts|connection timed out/.test(t)) r = 'servidor de correo no responde';
@@ -5808,6 +5809,146 @@ async function listingsForEmail(email) {
     return (data || []).filter(l => splitEmails(l.email).includes(email) || splitEmails(l.email_member).includes(email));
 }
 
+// ═══ WhatsApp follow-up for bounced addresses (2027-01-01) ══════════════════
+// "Registrar rebote" puts one message per lodging in the WhatsApp queue, worded
+// for that address's own bounce reason. Texts are editable in the admin panel
+// (settings key wa_bounce_texts_es, JSON); an empty field means the default.
+// Placeholders: {nombre} {correo} {dominio} {id}; general also {motivo} {prueba}.
+const BOUNCE_WA_DEFAULTS = {
+    general: `Buenas, le escribe Volker Piasta de Trusted Panama Stays.
+
+Le envié un correo a {correo}, la dirección que figura para {nombre} en el registro de hospedajes de la ATP, pero {motivo}
+
+El correo decía, en resumen: su hospedaje aparece en nuestro directorio trustedpanamastays.com, que solo incluye hospedajes registrados en la ATP. De vez en cuando preparo un resumen gratuito sobre requisitos legales y cambios en las leyes para hospedajes, por ejemplo el Proyecto de Ley 301 o la Ley 562 sobre el descuento a jubilados. Sin publicidad.
+
+Si quiere recibirlo, suscríbase aquí con un correo que funcione:
+https://trustedpanamastays.com/subscribe.php?lang=es&listing_id={id}
+
+{prueba}
+
+Si no le interesa, no le volveré a escribir.
+Saludos, Ing. Volker Piasta`,
+    prueba: `Además, puede ver cómo aparece hoy su hospedaje y probar gratis 30 días una página completa, con fotos, descripción y enlaces:
+https://trustedpanamastays.com/listing.html?id={id}&lang=es&owner=1
+Como miembro, puede corregir su correo electrónico directamente en su página, sin esperar que la ATP lo haga.`,
+    cuenta: `me fue devuelto: el servidor respondió que esa cuenta no existe. Por eso le escribo por aquí. Le conviene corregir ese correo ante la ATP, porque tampoco ellos le pueden escribir.`,
+    lleno: `me fue devuelto: el buzón de ese correo está lleno y no acepta mensajes nuevos. Por eso le escribo por aquí. Le conviene liberar espacio en ese buzón, porque tampoco la ATP ni sus clientes le pueden escribir.`,
+    lista: `me fue devuelto: el servidor respondió que solo los suscriptores pueden escribir a esa dirección. Por eso le escribo por aquí. Parece que está configurada como lista de correo y no como buzón normal, así que es probable que también rechace los mensajes de sus clientes y de la ATP. Su proveedor de hosting lo puede corregir: debe eliminar esa lista y crear un buzón o un reenvío normal con la misma dirección.`,
+    grupo: `me fue devuelto: esa dirección es un grupo de correo que no existe o que no acepta mensajes de personas externas. Por eso le escribo por aquí. Le conviene revisar la configuración del grupo, porque es probable que tampoco la ATP ni sus clientes le puedan escribir.`,
+    dominio: `me fue devuelto: el dominio {dominio} no se encuentra en internet. Por eso le escribo por aquí. Si ya no lo usa, le conviene corregir ese correo ante la ATP, porque tampoco ellos le pueden escribir.`,
+    sinservidor: `me fue devuelto: el dominio {dominio} no está recibiendo correos. Por eso le escribo por aquí. Le conviene revisarlo con su proveedor de hosting o, si ya no usa ese correo, corregirlo ante la ATP, porque tampoco ellos le pueden escribir.`,
+    noresponde: `me fue devuelto: el servidor de correo de {dominio} no respondió después de varios intentos. Por eso le escribo por aquí. Le conviene revisarlo con su proveedor de correo, porque es posible que tampoco la ATP ni sus clientes le puedan escribir.`,
+    bloqueo: `me fue devuelto: su servidor de correo rechazó mi mensaje, quizás por un filtro. Por eso le escribo por aquí. Le conviene comprobar que los correos de la ATP y de sus clientes sí le llegan.`,
+    otro: `me fue devuelto: el servidor no lo pudo entregar. Por eso le escribo por aquí. Si ese correo ya no funciona, le conviene corregirlo ante la ATP, porque tampoco ellos le podrían escribir.`
+};
+
+// Registered reason (bounce_note) → key of the text above
+function bounceCategory(note) {
+    const n = String(note || '').toLowerCase();
+    if (/lleno/.test(n)) return 'lleno';
+    if (/lista de correo|suscriptores/.test(n)) return 'lista';
+    if (/grupo/.test(n)) return 'grupo';
+    if (/bloqueo|rechazado/.test(n)) return 'bloqueo';
+    if (/no responde|no disponible/.test(n)) return 'noresponde';
+    if (/no acepta correos|sin servidor|sin correo/.test(n)) return 'sinservidor';
+    if (/(dirección|cuenta|buzón)( o dominio)? no existe/.test(n)) return 'cuenta';
+    if (/dominio (ya )?no (existe|encontrado)|dominio no encontrado/.test(n)) return 'dominio';
+    return 'otro';
+}
+
+// The ATP report has names in capitals: "HOSTAL DEL MAR" → "Hostal del Mar"
+function readableName(name) {
+    const s = String(name || '').trim().replace(/\s+/g, ' ');
+    if (/[a-záéíóúñü]/.test(s)) return s;
+    const small = ['de', 'del', 'y', 'en'];
+    return s.toLowerCase().split(' ').map((w, i) => {
+        if (i && small.includes(w)) return w;
+        if (w === 'b&b' || /^(ii|iii|iv|vi|vii|viii)$/.test(w)) return w.toUpperCase();
+        return w.replace(/(^|[-(.&/"'´])([a-záéíóúñü])/g, (m, a, c) => a + c.toUpperCase());
+    }).join(' ');
+}
+
+function buildBounceWaMessage(texts, listing, email, note) {
+    const pick = k => String(texts?.[k] || '').trim() || BOUNCE_WA_DEFAULTS[k];
+    const put = (s, map) => s.replace(/\{(\w+)\}/g, (m, k) => map[k] !== undefined ? map[k] : m);
+    const base = { nombre: readableName(listing.name), correo: email, dominio: email.split('@')[1] || '', id: String(listing.id) };
+    return put(pick('general'), {
+        ...base,
+        motivo: put(pick(bounceCategory(note)), base),
+        prueba: listing.trial_started_at ? '' : put(pick('prueba'), base)   // one trial per lodging
+    }).replace(/\n{3,}/g, '\n\n').trim();
+}
+
+async function getBounceWaTexts() {
+    const { data, error } = await supabaseAdmin.from('settings').select('value').eq('key', 'wa_bounce_texts_es').maybeSingle();
+    if (error) throw new Error(error.message);
+    try { return data?.value ? JSON.parse(data.value) : {}; } catch { return {}; }
+}
+
+// Queue (or refresh) the message for one bounced address. Never a second message
+// to a lodging or number that already has one. Returns { result, why }.
+async function queueBounceWhatsapp(texts, email, listings, note, subStatus) {
+    const skip = why => ({ result: 'skipped', why });
+    if (/cerrado/i.test(note || '')) return skip('hospedaje cerrado');
+    if (subStatus === 'unsubscribed') return skip('pidió no recibir mensajes');
+    if (!listings.length) return skip('no está en el directorio');
+    const { data: rows, error } = await supabaseAdmin.from('listings')
+        .select('id, name, slug, email, whatsapp, is_member, atp_active, registry_source, invitation_status, closed_reported_at, trial_started_at')
+        .in('id', listings.map(l => l.id)).order('id');
+    if (error) throw new Error(error.message);
+    const inAtp = (rows || []).filter(l => l.registry_source !== 'mici' && l.atp_active !== false && splitEmails(l.email).includes(email));
+    if ((rows || []).some(l => l.is_member)) return skip('es miembro: escríbale personalmente');
+    if (!inAtp.length) return skip('ese correo no figura en el reporte actual de la ATP');
+    if (inAtp.some(l => l.invitation_status === 'refused')) return skip('respondió "No gracias"');
+    if (inAtp.some(l => l.closed_reported_at)) return skip('hospedaje cerrado');
+    const l = inAtp.find(x => String(x.whatsapp || '').replace(/\D/g, ''));
+    if (!l) return skip('sin número de WhatsApp');
+    const number = String(l.whatsapp).replace(/\D/g, '');
+    const message = buildBounceWaMessage(texts, l, email, note);
+
+    const [byListing, byNumber] = await Promise.all([
+        supabaseAdmin.from('wa_campaign_queue').select('id, status, listing_id').in('listing_id', inAtp.map(x => x.id)),
+        supabaseAdmin.from('wa_campaign_queue').select('id, status, listing_id').eq('whatsapp', number)
+    ]);
+    if (byListing.error || byNumber.error) throw new Error((byListing.error || byNumber.error).message);
+    const prev = [...byListing.data, ...byNumber.data];
+    const pending = prev.find(q => q.status === 'pending' && q.listing_id === l.id);
+    if (pending) {
+        const { error: e } = await supabaseAdmin.from('wa_campaign_queue').update({ message }).eq('id', pending.id);
+        if (e) throw new Error(e.message);
+        return { result: 'updated' };
+    }
+    if (prev.some(q => q.status === 'pending')) return skip('ya hay un mensaje en cola para ese número');
+    if (prev.some(q => q.status === 'sent')) return skip('ya se le escribió por WhatsApp');
+    if (prev.length) return skip('número marcado como "No es WhatsApp"');
+    const { error: e } = await supabaseAdmin.from('wa_campaign_queue')
+        .insert({ listing_id: l.id, name: readableName(l.name), slug: l.slug || null, whatsapp: number, status: 'pending', message });
+    if (e) throw new Error(e.message);
+    return { result: 'queued' };
+}
+
+// ── GET/POST /api/admin/bounce-wa-texts — edit the texts from the admin panel ─
+app.get('/api/admin/bounce-wa-texts', requireAdmin, async (req, res) => {
+    try {
+        res.json({ success: true, texts: { ...BOUNCE_WA_DEFAULTS, ...(await getBounceWaTexts()) } });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/admin/bounce-wa-texts', requireAdmin, async (req, res) => {
+    const out = {};
+    for (const k of Object.keys(BOUNCE_WA_DEFAULTS)) {
+        const v = String(req.body?.texts?.[k] || '').replace(/\r\n/g, '\n').trim().slice(0, 4000);
+        if (v && v !== BOUNCE_WA_DEFAULTS[k]) out[k] = v;   // only real changes are stored
+    }
+    if (out.general && !out.general.includes('{motivo}')) return res.status(400).json({ error: 'El mensaje general debe contener {motivo}' });
+    const { error } = await supabaseAdmin.from('settings').upsert({ key: 'wa_bounce_texts_es', value: JSON.stringify(out), updated_at: new Date().toISOString() });
+    if (error) return res.status(500).json({ error: error.message });
+    await logEvent('wa_bounce_texts_updated', { changed: Object.keys(out) });
+    res.json({ success: true });
+});
+
 // ── GET /api/admin/email-bounces ─────────────────────────────────────────────
 app.get('/api/admin/email-bounces', requireAdmin, async (req, res) => {
     try {
@@ -5842,12 +5983,18 @@ app.post('/api/admin/email-bounces', requireAdmin, async (req, res) => {
             const [local, dom] = e.split('@');
             return !OWN.includes(dom) && !/^(mailer-daemon|postmaster|no-?reply|bounce)/.test(local);
         });
-        const marked = [], updated = [], already = [], delayed = [], reasons = {};
+        const marked = [], updated = [], already = [], delayed = [], reasons = {}, whatsapp = {};
+        const waTexts = await getBounceWaTexts();
+        // A WhatsApp problem must not stop the bounce itself from being registered
+        const queueWa = async (email, ls, note, status) => {
+            try { whatsapp[email] = await queueBounceWhatsapp(waTexts, email, ls, note, status); }
+            catch (e) { console.error('bounce WhatsApp:', email, e.message); whatsapp[email] = { result: 'skipped', why: 'error: ' + e.message }; }
+        };
         const ignored = found.filter(e => !candidates.includes(e));
         const now = new Date().toISOString();
         for (const email of candidates) {
             const ls = await listingsForEmail(email);
-            const { data: sub } = await supabaseAdmin.from('email_subscribers').select('id, bounced_at, bounce_note').eq('email', email).maybeSingle();
+            const { data: sub } = await supabaseAdmin.from('email_subscribers').select('id, status, bounced_at, bounce_note').eq('email', email).maybeSingle();
             if (!ls.length && !sub) { ignored.push(email); continue; }
             // One address pasted alone: the whole text is its notice
             const seg = candidates.length === 1 ? text : (bounceSegment(text, email, candidates) || text);
@@ -5861,7 +6008,11 @@ app.post('/api/admin/email-bounces', requireAdmin, async (req, res) => {
                 if (manualNote || note !== 'rebote' || !sub.bounce_note) {
                     await supabaseAdmin.from('email_subscribers').update({ bounce_note: note, bounce_detail: detail }).eq('id', sub.id);
                     updated.push(email);
-                } else already.push(email);
+                    await queueWa(email, ls, note, sub.status);
+                } else {
+                    already.push(email);
+                    await queueWa(email, ls, sub.bounce_note, sub.status);
+                }
                 continue;
             }
             if (sub) {
@@ -5870,9 +6021,10 @@ app.post('/api/admin/email-bounces', requireAdmin, async (req, res) => {
                 await supabaseAdmin.from('email_subscribers').insert({ email, status: 'contact', source: 'bounce', listing_id: ls[0]?.id || null, name: ls[0]?.name || null, bounced_at: now, bounce_note: note, bounce_detail: detail });
             }
             marked.push(email);
+            await queueWa(email, ls, note, sub?.status);
         }
-        if (marked.length || updated.length) await logEvent('email_bounces_registered', { marked, updated, reasons });
-        res.json({ success: true, marked, updated, already, delayed, ignored, unresolved, reasons });
+        if (marked.length || updated.length) await logEvent('email_bounces_registered', { marked, updated, reasons, whatsapp });
+        res.json({ success: true, marked, updated, already, delayed, ignored, unresolved, reasons, whatsapp });
     } catch (err) {
         console.error('email-bounces:', err.message);
         res.status(500).json({ error: err.message });
@@ -5885,6 +6037,10 @@ app.post('/api/admin/email-bounces/remove', requireAdmin, async (req, res) => {
     if (!email) return res.status(400).json({ error: 'Falta la dirección' });
     const { error } = await supabaseAdmin.from('email_subscribers').update({ bounced_at: null, bounce_note: null }).eq('email', email);
     if (error) return res.status(500).json({ error: error.message });
+    // Its WhatsApp message, if still waiting, is wrong too
+    const { data: waiting } = await supabaseAdmin.from('wa_campaign_queue').select('id, message').eq('status', 'pending').not('message', 'is', null);
+    const ids = (waiting || []).filter(q => q.message.toLowerCase().includes(` ${email},`)).map(q => q.id);
+    if (ids.length) await supabaseAdmin.from('wa_campaign_queue').delete().in('id', ids);
     await logEvent('email_bounce_removed', { email });
     res.json({ success: true });
 });
